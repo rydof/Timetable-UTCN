@@ -174,6 +174,28 @@ describe('favourite rooms picker', () => {
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
 
+  it('stays open when a room name is clicked and closes when focus moves elsewhere', () => {
+    const onToggle = vi.fn()
+    render(
+      <>
+        <FavoritesPicker exam={exam(1, 'Algorithms')} choices={[{ id: 1, name: '40', capacity: 80 }]}
+          roomName={() => '40'} onToggle={onToggle} />
+        <button type="button">Elsewhere</button>
+      </>
+    )
+    const button = screen.getByRole('button', { name: /Favourite rooms for Algorithms/ })
+    button.focus()
+    fireEvent.click(button)
+    // Pressing on the label text (not focusable) blurs the button towards nothing.
+    fireEvent.blur(button, { relatedTarget: null })
+    expect(screen.queryByRole('checkbox')).not.toBeNull()
+    fireEvent.click(screen.getByText('40 (80)'))
+    expect(onToggle).toHaveBeenCalledWith(1, true)
+    // Tabbing to another control still closes the list.
+    fireEvent.blur(button, { relatedTarget: screen.getByRole('button', { name: 'Elsewhere' }) })
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
   it('orders usable rooms first and gives the others a reason', () => {
     const list = [
       { id: 1, name: 'P03', label: 'P03', capacity: 40, blocked: true },

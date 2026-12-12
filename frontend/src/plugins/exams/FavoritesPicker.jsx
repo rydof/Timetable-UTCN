@@ -61,7 +61,10 @@ export default function FavoritesPicker({ exam, choices, roomName, onToggle }) {
     <div
       className="ep-favpick"
       onBlur={(e) => {
-        if (open && !e.currentTarget.contains(e.relatedTarget)) setOpen(false)
+        // Close when focus moves to another control (Tab). A press on a room's
+        // name blurs towards nothing (relatedTarget null) and must not close
+        // the list before the click lands; outside clicks close it above.
+        if (open && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false)
       }}
     >
       <button
