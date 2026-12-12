@@ -414,12 +414,12 @@ def new_session(client, faculty, files):
 def test_routes_require_admin_csrf_and_the_right_faculty(tmp_path, client):
     assert make_client(tmp_path / 'a', admin=False).get(B + '/config').status_code == 401
     assert make_client(tmp_path / 'b', csrf=False).post(B + '/sessions', json={}).status_code == 400
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     assert call(client, 'IE', f'/sessions/{sid}')[0] == 403
 
 
 def test_full_flow_two_faculties_share_rooms_without_conflicts(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv', 'ac-is3.csv'])
     status, data = call(client, 'AC', f'/sessions/{ac}/run', {})
     assert status == 200 and data['run']['stats']['scheduled'] == 12
     [too_big] = data['run']['unscheduled']
@@ -445,7 +445,7 @@ def test_full_flow_two_faculties_share_rooms_without_conflicts(client):
 
 
 def test_confirmed_exams_stay_until_retracted(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{ac}/run', {})
     call(client, 'AC', f'/sessions/{ac}/confirm', {})
     before = {e['id']: e['confirmed'] for e in call(client, 'AC', f'/sessions/{ac}')[1]['exams']}
@@ -459,20 +459,20 @@ def test_confirmed_exams_stay_until_retracted(client):
 
 
 def test_reimport_keeps_pins_and_asks_before_removing_pinned_exams(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     exams = call(client, 'AC', f'/sessions/{ac}')[1]['exams']
-    alg = next(e for e in exams if e['code'] == 'AC2-ALG')
-    bd = next(e for e in exams if e['code'] == 'AC2-BD')
+    alg = next(e for e in exams if e['subject'] == 'Algoritmi')
+    bd = next(e for e in exams if e['subject'] == 'Baze de date')
     call(client, 'AC', f'/sessions/{ac}/exams/{alg["id"]}/pin', {'slot': '11:00-14:00', 'room_id': None})
     call(client, 'AC', f'/sessions/{ac}/exams/{bd["id"]}/pin', {'slot': '08:00-11:00', 'room_id': None})
-    content = samples.read_sample('ac-cti-an2.csv')
-    shorter = '\n'.join(line for line in content.splitlines() if not line.startswith('AC2-BD'))
-    files = [{'filename': 'ac-cti-an2.csv', 'content': shorter}]
+    content = samples.read_sample('ac-cti2-a.csv')
+    shorter = '\n'.join(line for line in content.splitlines() if not line.startswith('Baze de date'))
+    files = [{'filename': 'ac-cti2-a.csv', 'content': shorter}]
     status, data = call(client, 'AC', f'/sessions/{ac}/import', {'files': files})
     assert status == 409 and data['removed'][0]['subject'] == 'Baze de date'
     status, data = call(client, 'AC', f'/sessions/{ac}/import', {'files': files, 'confirm_removals': True})
     assert status == 200 and data['removed'] == 1
-    kept = next(e for e in data['detail']['exams'] if e['code'] == 'AC2-ALG')
+    kept = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
     assert kept['pin'] == {'slot': '11:00-14:00', 'room_id': None}
 
 
@@ -480,7 +480,7 @@ def test_run_fails_closed_when_occupancy_is_unknown(tmp_path):
     def unknown(start, end):
         raise RuntimeError('import running')
     client = make_client(tmp_path, availability=unknown)
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     assert call(client, 'AC', f'/sessions/{ac}/run', {})[0] == 503
 
 
@@ -497,7 +497,7 @@ def read_csv(response):
 
 
 def test_export_and_template(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{ac}/run', {})
     rows = read_csv(client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC'))
     header, body = rows[0], rows[1:]
@@ -512,14 +512,14 @@ def test_export_and_template(client):
     assert rooms_in_csv and all(' - ' not in r and 'UTCN' not in r for r in rooms_in_csv)
     assert rooms_in_csv <= {'Sala 40', 'Sala BT 503', 'Sala P03', 'Sala P04', 'Aula A1', 'Sala 11'}
     template = client.get(B + '/template.csv')
-    assert read_csv(template)[0][0] == 'cod'
+    assert template.get_data().startswith(b'\xef\xbb\xbfserie;')
     parsed, errors = parse_file('t.csv', template.get_data(as_text=True), *PERIOD)
-    assert not errors and len(parsed) == 3 and parsed[0]["groups"] == []
+    assert not errors and len(parsed) == 4 and parsed[0]["groups"] == []
     assert parsed[1]['groups'] == ['30221', '30222']
 
 
 def test_session_export_says_not_planned_yet_and_is_safe_in_excel(client, tmp_path):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     # Text Excel would run as a formula is written as plain text.
     db = samples.sqlite_db(tmp_path / 'routes.db')
     with db() as conn:
@@ -543,9 +543,9 @@ def test_room_capacity_and_faculty_lists_are_saved(client):
 
 
 def test_blocked_room_is_never_used_and_named_in_the_reasons(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     detail = call(client, 'AC', f'/sessions/{ac}/run', {})[1]['detail']
-    exams = {e['code']: e for e in detail['exams']}
+    exams = {e['subject']: e for e in detail['exams']}
     a1 = next(r for r in detail['rooms'] if r['label'] == 'A1')
     status, data = call(client, 'AC', f'/rooms/{a1["id"]}', {'blocked': True})
     assert status == 200 and data['room']['blocked'] is True
@@ -553,7 +553,7 @@ def test_blocked_room_is_never_used_and_named_in_the_reasons(client):
     detail = call(client, 'AC', f'/sessions/{ac}/run', {})[1]['detail']
     assert all((e['assignment'] or {}).get('room_id') != a1['id'] for e in detail['exams'])
     # Fixing an exam in the blocked room stops the run with the block as the reason.
-    call(client, 'AC', f'/sessions/{ac}/exams/{exams["AC2-ALG"]["id"]}/pin', {'room_id': a1['id']})
+    call(client, 'AC', f'/sessions/{ac}/exams/{exams["Algoritmi"]["id"]}/pin', {'room_id': a1['id']})
     status, data = call(client, 'AC', f'/sessions/{ac}/run', {})
     assert status == 409 and 'blocked on the Rooms screen' in str(data)
     call(client, 'AC', f'/rooms/{a1["id"]}', {'blocked': False})
@@ -569,9 +569,9 @@ def test_spacing_counts_empty_seats_between_students():
 
 
 def test_blocked_or_too_small_room_can_be_a_favourite_but_is_never_used(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     detail = call(client, 'AC', f'/sessions/{ac}')[1]
-    alg = next(e for e in detail['exams'] if e['code'] == 'AC2-ALG')      # 78 students
+    alg = next(e for e in detail['exams'] if e['subject'] == 'Algoritmi')      # 78 students
     p04 = next(r for r in detail['rooms'] if r['label'] == 'P04')          # 30 seats
     p03 = next(r for r in detail['rooms'] if r['label'] == 'P03')
     call(client, 'AC', f'/rooms/{p03["id"]}', {'blocked': True})
@@ -585,7 +585,7 @@ def test_blocked_or_too_small_room_can_be_a_favourite_but_is_never_used(client):
 
 
 def test_deleting_a_session_releases_its_bookings(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     scheduled = call(client, 'AC', f'/sessions/{ac}/run', {})[1]['run']['stats']['scheduled']
     call(client, 'AC', f'/sessions/{ac}/confirm', {})
     assert call(client, 'AC', '/sessions')[1]['sessions'][0]['confirmed'] == scheduled
@@ -594,7 +594,7 @@ def test_deleting_a_session_releases_its_bookings(client):
     assert status == 200 and data['sessions'] == []
     assert call(client, 'AC', f'/sessions/{ac}')[0] == 404
     # Its rooms are free again for another session.
-    again = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    again = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     assert call(client, 'AC', f'/sessions/{again}/run', {})[1]['run']['stats']['scheduled'] == scheduled
 
 
@@ -629,7 +629,7 @@ def test_demo_database_keeps_changes_across_restarts(tmp_path):
 
 
 def test_a_room_confirmed_by_another_faculty_cannot_be_fixed_at_that_interval(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv', 'ac-is3.csv'])
     call(client, 'AC', f'/sessions/{ac}/run', {})
     call(client, 'AC', f'/sessions/{ac}/confirm', {})
     ie = new_session(client, 'IE', ['ie-an1.csv'])
@@ -651,7 +651,7 @@ def test_a_room_confirmed_by_another_faculty_cannot_be_fixed_at_that_interval(cl
 # ── All exams, by faculty and series ─────────────────────────────────────
 
 def test_overview_lists_every_faculty_by_faculty_then_series(client):
-    ac = new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv', 'ac-is3.csv'])
     call(client, 'AC', f'/sessions/{ac}/run', {})
     call(client, 'AC', f'/sessions/{ac}/confirm', {})
     ie = new_session(client, 'IE', ['ie-an1.csv'])
@@ -681,7 +681,7 @@ def test_overview_lists_every_faculty_by_faculty_then_series(client):
 
 
 def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
-    new_session(client, 'AC', ['ac-cti-an2.csv'])
+    new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     new_session(client, 'IE', ['ie-an1.csv'])
     _, data = call(client, '', '/overview?from=2027-01-27&to=2027-01-27')
     assert {e['date'] for e in data['exams']} == {'2027-01-27'}
@@ -698,7 +698,7 @@ def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
 
 
 def test_overview_filters_by_series_specialization_and_status_like_the_screen(client):
-    new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv', 'ac-is3.csv'])
     new_session(client, 'IE', ['ie-an1.csv'])
     every = call(client, '', '/overview')[1]['exams']
     specs = {e['specialization'] for e in every}
@@ -753,7 +753,7 @@ def test_a_faculty_adds_and_removes_one_room_without_touching_the_others(client)
 
 def test_a_room_with_confirmed_exams_cannot_leave_the_list_and_a_fixed_one_asks(client, monkeypatch):
     monkeypatch.setattr(store, '_today', lambda: '2026-12-01')
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
     call(client, 'AC', f'/sessions/{sid}/confirm', {})
     detail = call(client, 'AC', f'/sessions/{sid}')[1]
@@ -794,7 +794,7 @@ def test_booking_intervals_are_fixed(client):
 
 def test_overview_needs_admin_and_handles_a_missing_series(tmp_path, client):
     assert make_client(tmp_path / 'x', admin=False).get(B + '/overview').status_code == 401
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     # Databases made before the "series" column have NULL there.
     db = samples.sqlite_db(tmp_path / 'routes.db')
     with db() as conn:
@@ -811,12 +811,12 @@ def test_a_faculty_without_rooms_is_told_to_add_rooms():
 
 
 def test_reimport_that_moves_an_exam_to_another_day_releases_its_old_place(client):
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
     call(client, 'AC', f'/sessions/{sid}/confirm', {})
-    moved = samples.read_sample('ac-cti-an2.csv').replace(
-        'AC2-ALG,Algoritmi,A. Popescu,2027-01-25', 'AC2-ALG,Algoritmi,A. Popescu,2027-01-26')
-    payload = {'files': [{'filename': 'ac-cti-an2.csv', 'content': moved}]}
+    moved = samples.read_sample('ac-cti2-a.csv').replace(
+        'Algoritmi;A. Popescu;25.01.2027', 'Algoritmi;A. Popescu;26.01.2027')
+    payload = {'files': [{'filename': 'ac-cti2-a.csv', 'content': moved}]}
     status, data = call(client, 'AC', f'/sessions/{sid}/import', payload)
     # Its room on the old day is confirmed: the secretary is asked first.
     assert status == 409 and [r['subject'] for r in data['removed']] == ['Algoritmi']
@@ -835,12 +835,12 @@ def test_reimport_that_moves_an_exam_to_another_day_releases_its_old_place(clien
 
 
 def test_reimport_with_a_new_date_drops_a_draft_place_without_asking(client):
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
-    moved = samples.read_sample('ac-cti-an2.csv').replace(
-        'AC2-ALG,Algoritmi,A. Popescu,2027-01-25', 'AC2-ALG,Algoritmi,A. Popescu,2027-01-26')
+    moved = samples.read_sample('ac-cti2-a.csv').replace(
+        'Algoritmi;A. Popescu;25.01.2027', 'Algoritmi;A. Popescu;26.01.2027')
     status, data = call(client, 'AC', f'/sessions/{sid}/import',
-                        {'files': [{'filename': 'ac-cti-an2.csv', 'content': moved}]})
+                        {'files': [{'filename': 'ac-cti2-a.csv', 'content': moved}]})
     assert status == 200
     algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
     assert algo['assignment'] is None
@@ -848,7 +848,7 @@ def test_reimport_with_a_new_date_drops_a_draft_place_without_asking(client):
 
 def test_confirm_skips_drafts_made_stale_on_the_rooms_screen(client, monkeypatch):
     monkeypatch.setattr(store, '_today', lambda: '2026-12-01')
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     detail = call(client, 'AC', f'/sessions/{sid}/run', {})[1]['detail']
     placed = [e for e in detail['exams'] if e['assignment']]
     blocked_room = placed[0]['assignment']['room_id']
@@ -867,7 +867,7 @@ def test_confirm_skips_drafts_made_stale_on_the_rooms_screen(client, monkeypatch
 
 
 def test_a_booking_on_a_past_day_of_an_open_session_still_guards_the_room(client, monkeypatch):
-    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
     call(client, 'AC', f'/sessions/{sid}/confirm', {})
     exams = call(client, 'AC', f'/sessions/{sid}')[1]['exams']
@@ -880,3 +880,45 @@ def test_a_booking_on_a_past_day_of_an_open_session_still_guards_the_room(client
     # Once the session is over the room may leave the list.
     monkeypatch.setattr(store, '_today', lambda: '2027-01-30')
     assert call(client, 'AC', f'/rooms/{room}/faculty', {'on': False})[0] == 200
+
+
+def test_the_series_is_written_once_in_a_zone_above_the_table():
+    content = ('serie;CTI2-A\n'
+               'specializare;CTI\n'
+               'an;2\n'
+               '\n'
+               'disciplina;profesor;data;studenti;serie\n'
+               'A;P1;25.01.2027;30;\n'
+               'B;P2;26.01.2027;30;CTI2-B\n')          # a row may still say otherwise
+    rows, errors = parse_file('cti.csv', content, *PERIOD)
+    assert not errors
+    assert [(r['series'], r['specialization'], r['year']) for r in rows] == [
+        ('CTI2-A', 'CTI', '2'), ('CTI2-B', 'CTI', '2')]
+    assert rows[0]['row'] == 'row 6'                    # errors name the real line
+    # Excel pads the zone lines with empty cells; a comma file works the same.
+    padded = 'serie;IS3-A;;;\n;;;;\ndisciplina;profesor;data;studenti\nA;P;25.01.2027;40\n'
+    assert parse_file('x.csv', padded, *PERIOD)[0][0]['series'] == 'IS3-A'
+    comma = 'serie,IS3-B\n\ndisciplina,profesor,data,studenti\nA,P,25.01.2027,40\n'
+    assert parse_file('x.csv', comma, *PERIOD)[0][0]['series'] == 'IS3-B'
+    # Anything else above the table is a clear error.
+    rows, errors = parse_file('x.csv', 'Lista examene\ndisciplina;profesor;data;studenti\nA;P;25.01.2027;40\n', *PERIOD)
+    assert not rows and errors[0]['row'] == 'row 1' and 'Above the table' in errors[0]['message']
+    # JSON: the same values next to the list.
+    rows, errors = parse_file('x.json', '{"serie": "CTI3-A", "exams": [{"disciplina": "A", "profesor": "P", '
+                                        '"data": "2027-01-25", "studenti": 10}]}', *PERIOD)
+    assert not errors and rows[0]['series'] == 'CTI3-A'
+    # Only the four needed columns: the file name is the series, defaults fill the rest.
+    rows, errors = parse_file('IS3-A.csv', 'disciplina;profesor;data;studenti\nA;P;25.01.2027;40\n', *PERIOD)
+    assert not errors and rows[0]['series'] == 'IS3-A'
+    assert (rows[0]['duration'], rows[0]['spacing'], rows[0]['groups']) == (180, 0, [])
+
+
+def test_the_template_needs_nothing_twice():
+    from plugins.exam_scheduler.importer import TEMPLATE
+    lines = TEMPLATE.strip().splitlines()
+    assert lines[:4] == ['serie;CTI2-A', 'specializare;CTI', 'an;2', '']
+    header = lines[4].split(';')
+    assert header[:4] == ['disciplina', 'profesor', 'data', 'studenti']
+    assert not {'serie', 'specializare', 'an', 'cod'} & set(header)
+    rows, errors = parse_file('t.csv', TEMPLATE, *PERIOD)
+    assert not errors and {r['series'] for r in rows} == {'CTI2-A'} and len(rows) == 4

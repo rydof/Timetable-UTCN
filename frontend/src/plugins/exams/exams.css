@@ -1831,3 +1831,114 @@ a.ep-chip {
     flex: 1;
   }
 }
+
+/* ── What goes in the exam file ────────────────────────────────────────── */
+.ep-guide {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  background: var(--surface);
+}
+.ep-guide > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--accent);
+}
+.ep-guide[open] > summary {
+  margin-bottom: 8px;
+}
+.ep-guide p {
+  margin: 0 0 8px;
+}
+.ep-guide-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.ep-guide-table th {
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-weight: 600;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.ep-guide-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.ep-guide-table tr:last-child td {
+  border-bottom: 0;
+}
+.ep-guide-table td:nth-child(2) {
+  white-space: nowrap;
+}
+.ep-guide-table code {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.ep-picker-presets {
+  align-items: center;
+}
+.ep-picker-presets-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* The example file, drawn like a spreadsheet: the series zone, then the exams. */
+.ep-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 14px;
+  overflow-x: auto;
+}
+.ep-sheet-zone,
+.ep-sheet-exams {
+  position: relative;
+  align-self: flex-start;
+  padding: 18px 10px 10px;
+  border-radius: var(--radius-sm);
+}
+.ep-sheet-zone {
+  border: 1.5px solid var(--accent);
+  background: var(--accent-bg);
+}
+.ep-sheet-exams {
+  border: 1px solid var(--border-2);
+}
+.ep-sheet-tag {
+  position: absolute;
+  top: 3px;
+  left: 10px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-dim);
+}
+.ep-sheet-zone .ep-sheet-tag {
+  color: var(--accent);
+}
+.ep-sheet table {
+  border-collapse: collapse;
+  font-size: 12px;
+  background: var(--surface);
+}
+.ep-sheet th,
+.ep-sheet td {
+  border: 1px solid var(--border-2);
+  padding: 3px 8px;
+  white-space: nowrap;
+  text-align: left;
+  min-width: 48px;
+  height: 22px;
+}
+.ep-sheet th {
+  font-weight: 650;
+  background: var(--surface-2);
+}
+.ep-sheet th.ep-sheet-opt {
+  font-weight: 500;
+  color: var(--text-dim);
+}

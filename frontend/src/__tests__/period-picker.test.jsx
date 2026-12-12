@@ -1,7 +1,7 @@
 import React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, it, expect, vi } from 'vitest'
-import PeriodPicker, { clickDay, dayCount } from '../plugins/exams/PeriodPicker'
+import PeriodPicker, { clickDay, dayCount, presetRange } from '../plugins/exams/PeriodPicker'
 
 const day = (label) => screen.getByRole('button', { name: new RegExp('^' + label) })
 
@@ -56,5 +56,18 @@ describe('Period picker', () => {
     expect(day('Mon 1 Feb 2027').tabIndex).toBe(0)
     fireEvent.click(screen.getByText('2 weeks'))
     expect(onChange).toHaveBeenCalledWith({ from: '2027-01-25', to: '2027-02-05' })
+  })
+
+  it('counts the week buttons from the day clicked, ending on a weekday', () => {
+    expect(presetRange('2027-01-25', 1)).toEqual({ from: '2027-01-25', to: '2027-01-29' })     // Mon: Mon–Fri
+    expect(presetRange('2027-01-27', 3)).toEqual({ from: '2027-01-27', to: '2027-02-16' })     // Wed + 3 weeks
+    expect(presetRange('2027-01-29', 2)).toEqual({ from: '2027-01-29', to: '2027-02-11' })     // Fri: ends Thu
+    const onChange = setup({ from: '', to: '' })
+    expect(screen.getByText('Click the first day, then:')).toBeTruthy()
+    expect(screen.getByText('3 weeks').disabled).toBe(true)
+    fireEvent.click(day('Wed 3 Feb 2027'))                // the first click only marks the start
+    expect(screen.getByText('From Wed 3 Feb:')).toBeTruthy()
+    fireEvent.click(screen.getByText('3 weeks'))
+    expect(onChange).toHaveBeenLastCalledWith({ from: '2027-02-03', to: '2027-02-23' })
   })
 })

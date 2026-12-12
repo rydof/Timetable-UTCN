@@ -19,7 +19,7 @@ names a session (empty: the period is shown). The booking intervals are fixed
 
 ## Screens
 
-Tabs: **Exams**, **Plan**, **All exams**, **Rooms** (the last tab used is
+Tabs: **AC exams** (named after the chosen faculty), **Plan**, **All exams**, **Rooms** (the last tab used is
 remembered). Until a faculty is chosen only *Choose your faculty* (one button
 per faculty, and *Add it* for a faculty not listed yet) and *All exams* are
 shown. Every session screen starts with three
@@ -40,8 +40,9 @@ sessions.
    faculty has confirmed exams in it asks first. A room with the faculty's
    confirmed exams cannot be removed until they are retracted; one fixed on
    exams asks, then is unfixed there (a fixed interval stays).
-2. **Exams**: the faculty's sessions (tagged In progress / Upcoming / Past),
-   a new session from a calendar range and a name (suggested from the period,
+2. **AC exams** (the faculty's tab): its sessions (tagged In progress / Upcoming / Past),
+   a new session from a calendar range (click the first day, then the last, or
+   click the first day and *1/2/3 weeks*, counted from it) and a name (suggested from the period,
    e.g. "Sesiunea de iarnă AC 2027"; *Rename* on the session's title changes
    it), then the files: drag and drop (or
    choose) one file per series; errors per file and row, before anything is
@@ -69,8 +70,9 @@ sessions.
 4. **All exams** (read only, no faculty needed): every faculty's exams grouped
    by **faculty**, then **series** (natural order: CTI2 before CTI10; exams
    without a series last), then by day, interval and subject. Filters: period
-   (from today on — the default unless a session is open —, any session period,
-   or all dates), faculty, specialization, series (listed under their faculty;
+   (from today on — the default unless a session is open —, a session, or all
+   dates; once a faculty is chosen only its sessions are offered, by name),
+   faculty, specialization, series (listed under their faculty;
    each menu offers only what the menus before it leave), search (subject,
    professor, series, group, specialization, room) and status chips with
    counts. Drafts of other faculties read "Draft, not
@@ -102,19 +104,41 @@ every run until its booking is retracted. Confirm runs in one transaction; the
 unique index on (room, date, interval) guarantees that if two faculties confirm
 the same room at once, only one succeeds and the other is told who took it.
 
-## Exam file (CSV `,` or `;`, UTF-8 with or without BOM; or JSON list)
+## Exam file (CSV `;` or `,`, UTF-8 with or without BOM; or JSON list)
+
+A file holds one series. On top, a small zone with what holds for the whole
+series, written once (one `name;value` line each, all optional); then a
+blank line and the exams, one per row. Four columns are enough:
+`disciplina;profesor;data;studenti`; the others may be left out, or left
+empty on a row that needs nothing special.
+
+```
+serie;CTI2-A
+specializare;CTI
+an;2
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Algoritmi;A. Popescu;25.01.2027;78;;;
+Programare orientata pe obiecte;M. Ionescu;26.01.2027;52;30221, 30222;120;1
+```
+
+A `serie`, `specializare` or `an` column in the table, where filled in, wins
+for its row. Anything else above the table is an error naming the line.
+JSON: `{"serie": "CTI2-A", "exams": [...]}`. The template
+(`GET /template.csv`), the example files in `demo_files/` and the "What goes
+in the file?" guide on the faculty's exams tab all show this layout.
 
 | Column | Required | Notes |
 |---|---|---|
 | `disciplina` | yes | |
 | `profesor` | yes | the same spelling in every file (used across faculties) |
-| `data` | yes | `YYYY-MM-DD` or `DD.MM.YYYY`, inside the session |
-| `serie` | no | the series; default `specializare` + `an`, else the file name (one file per series) |
-| `grupe` | no | **empty = the whole series** (the usual case). Fill it only when the series is split: the groups that sit this half, separated by `;` (`30221;30222`); `,` and `\|` are accepted too |
+| `data` | yes | `DD.MM.YYYY` or `YYYY-MM-DD`, inside the session |
 | `studenti` | yes | whole number > 0 |
+| `grupe` | no | **empty = the whole series** (the usual case). Fill it only when the series is split: the groups that sit this half (`30221, 30222`); `;` and `\|` are accepted too |
+| `serie` | no | in the zone above the table; default `specializare` + `an`, else the file name |
+| `specializare`, `an` | no | in the zone above the table; shown on All exams |
 | `durata` | no | minutes, default 180, at most 180 |
 | `spatiere` | no | empty seats between students: 0 (side by side, default), 1 or 2. Seats needed = students × (spatiere + 1) |
-| `specializare`, `an` | no | display; the series when `serie` is missing |
 | `cod` | no | stable id; without it the key is subject + professor + groups (or series, for a whole-series exam); changing them then makes it a new exam |
 
 English headers are accepted too. A file with any error is not imported. The
@@ -151,7 +175,7 @@ tables and the shared register · `availability.py` Timetable occupancy ·
 `store.overview` all exams by faculty and series ·
 `__init__.py` routes (`current_faculty()` is the single place that decides the
 faculty; Outlook login will replace the selector, design §14) · `samples.py`,
-`data/`, `demo.py` demo. Frontend (`frontend/src/plugins/exams/`):
+`demo_files/` (example files, one per series), `demo.py` demo. Frontend (`frontend/src/plugins/exams/`):
 `ExamsApp` tabs and faculty, `SessionBar` steps, `SessionView`, `ResultView`
 (Plan), `OverviewView` (All exams), `RoomsView`, `examLib` pure helpers. Tests: `tests/test_exam_scheduler.py`,
 `tests/test_plugins.py`, `frontend/src/__tests__/plugins.test.jsx`.

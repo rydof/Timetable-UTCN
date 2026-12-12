@@ -38,6 +38,15 @@ export function clickDay(anchor, day) {
 }
 
 // Built by hand: browsers disagree on commas in "Mon 25 Jan 2027".
+// "N weeks" from the chosen day: N × 7 days counted from it, ending on the
+// Friday before when that lands on a weekend (no exams on Saturday/Sunday).
+export function presetRange(start, weeks) {
+  const end = addLocalDays(toDate(start), Math.min(7 * weeks, MAX_DAYS) - 1)
+  const back = { 6: 1, 0: 2 }[end.getDay()] || 0
+  const last = localDateStr(addLocalDays(end, -back))
+  return { from: start, to: last < start ? start : last }
+}
+
 function formatShort(iso, withYear) {
   const d = toDate(iso)
   const part = (options) => d.toLocaleDateString('en-GB', options)
@@ -121,11 +130,13 @@ export default function PeriodPicker({ value, onChange, marks = {}, today }) {
     }
   }
 
+  // From the day just clicked, or the start already chosen.
+  const presetStart = anchor || from
+
   function preset(weeks) {
-    const monday = mondayOf(from || todayIso)
-    const end = localDateStr(addLocalDays(toDate(monday), 7 * (weeks - 1) + 4))
     setAnchor(null)
-    onChange({ from: monday, to: end })
+    setHover(null)
+    onChange(presetRange(presetStart, weeks))
   }
 
   const title = toDate(month + '-01').toLocaleDateString('en-GB', {
@@ -251,15 +262,21 @@ export default function PeriodPicker({ value, onChange, marks = {}, today }) {
           <p className="ep-picker-hint">Click the first day of the session, then the last.</p>
         )}
         <div className="ep-picker-presets">
-          <button type="button" className="ep-chip" onClick={() => preset(1)}>
-            Mon–Fri
-          </button>
-          <button type="button" className="ep-chip" onClick={() => preset(2)}>
-            2 weeks
-          </button>
-          <button type="button" className="ep-chip" onClick={() => preset(3)}>
-            3 weeks
-          </button>
+          <span className="ep-picker-presets-label">
+            {presetStart ? `From ${formatShort(presetStart, false)}:` : 'Click the first day, then:'}
+          </span>
+          {[1, 2, 3].map((weeks) => (
+            <button
+              key={weeks}
+              type="button"
+              className="ep-chip"
+              onClick={() => preset(weeks)}
+              disabled={!presetStart}
+              title={presetStart ? `${weeks} week${weeks === 1 ? '' : 's'} from ${formatShort(presetStart, true)}` : undefined}
+            >
+              {weeks} week{weeks === 1 ? '' : 's'}
+            </button>
+          ))}
         </div>
       </div>
     </section>

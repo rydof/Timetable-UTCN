@@ -7,6 +7,21 @@ error is rejected as a whole.
 An exam is taken by the whole series unless "grupe" lists the groups that sit
 it (a series split in halves). The series is the "serie" column, else
 "specializare" + "an", else the file name (one file per series).
+
+Only "disciplina", "profesor", "data" and "studenti" are needed. What holds
+for the whole file (the series, its specialization and year) is written once,
+in a small zone above the table, one "name;value" line each:
+
+    serie;CTI2-A
+    specializare;CTI
+    an;2
+
+    disciplina;profesor;data;studenti;grupe;durata;spatiere
+    Algoritmi;A. Popescu;25.01.2027;78;;;
+
+A column of the table with the same name, where filled in, wins for its row.
+"durata" (default 180 minutes), "spatiere" (default 0), "grupe" (default:
+the whole series) and "cod" may be left out. JSON: {"serie": ..., "exams": [...]}.
 """
 from __future__ import annotations
 
@@ -34,12 +49,21 @@ COLUMNS = {
 }
 REQUIRED = ('subject', 'professor', 'date', 'students')
 # ';'-separated, like the exports: it opens in columns in a Romanian Excel.
+# The series zone on top (written once), a blank line, then the exams; the
+# optional columns stay empty unless an exam differs from the default.
 TEMPLATE = (
-    'cod;disciplina;profesor;data;serie;grupe;studenti;durata;spatiere;specializare;an\r\n'
-    'AC-CTI-2-ALG;Algoritmi;A. Popescu;2027-01-25;CTI2-A;;78;180;0;CTI;2\r\n'
-    'AC-CTI-2-POO-1;Programare orientata pe obiecte;M. Ionescu;26.01.2027;CTI2-A;30221, 30222;52;120;1;CTI;2\r\n'
-    'AC-CTI-2-POO-2;Programare orientata pe obiecte;M. Ionescu;26.01.2027;CTI2-A;30223;26;120;1;CTI;2\r\n'
+    'serie;CTI2-A\r\n'
+    'specializare;CTI\r\n'
+    'an;2\r\n'
+    '\r\n'
+    'disciplina;profesor;data;studenti;grupe;durata;spatiere\r\n'
+    'Algoritmi;A. Popescu;25.01.2027;78;;;\r\n'
+    'Programare orientata pe obiecte;M. Ionescu;26.01.2027;52;30221, 30222;120;1\r\n'
+    'Programare orientata pe obiecte;M. Ionescu;26.01.2027;26;30223;120;1\r\n'
+    'Baze de date;V. Marin;27.01.2027;75;;;\r\n'
 )
+# What the zone above the table may hold: the same for every exam of the file.
+FILE_FIELDS = ('series', 'specialization', 'year')
 _GROUP_SPLIT = re.compile(r'[|,;]')
 
 
@@ -85,8 +109,15 @@ def series_name(series, specialization, year, filename):
     return re.sub(r'\.(csv|json)$', '', filename, flags=re.I)
 
 
-def _records(filename, content, errors):
-    """Yield (row label, {field: raw value}) from a CSV or JSON file."""
+def _field_of(text):
+    key = _header_key(text)
+    return next((f for f, aliases in COLUMNS.items() if key in aliases), None)
+
+
+def _records(filename, content, errors, info=None):
+    """(row label, {field: raw value}) from a CSV or JSON file; ``info``
+    receives the values of the zone above the table ({field: value})."""
+    info = {} if info is None else info
     text = (content or '').lstrip('﻿')
     if not text.strip():
         errors.append({'file': filename, 'row': None, 'message': 'The file is empty.'})
@@ -98,6 +129,11 @@ def _records(filename, content, errors):
             errors.append({'file': filename, 'row': None, 'message': f'Invalid JSON: {exc}'})
             return []
         items = data.get('exams') if isinstance(data, dict) else data
+        if isinstance(data, dict):
+            for key, value in data.items():
+                field = _field_of(key)
+                if field in FILE_FIELDS and str(value or '').strip():
+                    info[field] = str(value).strip()
         if not isinstance(items, list):
             errors.append({'file': filename, 'row': None,
                            'message': 'JSON must be a list of exams (or {"exams": [...]}).'})
@@ -110,15 +146,34 @@ def _records(filename, content, errors):
             records.append((f'item {i}', {_header_key(k): v for k, v in item.items()}))
         return _map_columns(filename, records, errors)
 
-    first = text.splitlines()[0]
-    delimiter = ';' if first.count(';') > first.count(',') else ','
+    head = '\n'.join(text.splitlines()[:8])
+    delimiter = ';' if head.count(';') > head.count(',') else ','
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    header = [_header_key(h) for h in next(reader, [])]
+    lines = [(reader.line_num, cells) for cells in reader]
+    # The table starts at the line naming its columns (the one with
+    # "disciplina"); the lines above it are the zone written once.
+    start = next((i for i, (_, cells) in enumerate(lines)
+                  if any(_field_of(c) == 'subject' for c in cells)), 0)
+    for number, cells in lines[:start]:
+        filled = [c.strip() for c in cells if c.strip()]
+        if not filled:
+            continue
+        field = _field_of(filled[0])
+        if field in FILE_FIELDS and len(filled) <= 2:
+            if len(filled) == 2:
+                info[field] = filled[1]
+        else:
+            errors.append({'file': filename, 'row': f'row {number}',
+                           'message': 'Above the table only "serie", "specializare" and "an" may be '
+                                      'written, one per line with its value next to it (e.g. serie;CTI2-A).'})
+    if errors:
+        return []
+    header = [_header_key(h) for h in (lines[start][1] if lines else [])]
     records = []
-    for cells in reader:
+    for number, cells in lines[start + 1:]:
         if not any(c.strip() for c in cells):
             continue
-        records.append((f'row {reader.line_num}', dict(zip(header, cells))))
+        records.append((f'row {number}', dict(zip(header, cells))))
     return _map_columns(filename, records, errors, header)
 
 
@@ -138,8 +193,12 @@ def _map_columns(filename, records, errors, header=None):
 
 def parse_file(filename, content, date_from, date_to):
     """Return (rows, errors). ``rows`` is empty whenever ``errors`` is not."""
-    errors, rows = [], []
-    for label, raw in _records(filename, content, errors):
+    errors, rows, info = [], [], {}
+    for label, raw in _records(filename, content, errors, info):
+        for field in FILE_FIELDS:          # the zone above the table, unless the row says otherwise
+            if not str(raw[field] or '').strip() and field in info:
+                raw[field] = info[field]
+
         def error(message):
             errors.append({'file': filename, 'row': label, 'message': message})
 

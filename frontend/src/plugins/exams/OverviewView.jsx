@@ -175,7 +175,10 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   }, [call, queryString])
 
   const exams = data?.exams || []
-  const periods = useMemo(() => periodOptions(data?.sessions), [data])
+  // The sessions of the faculty shown (every faculty's when none is chosen):
+  // looking at AC's exams never offers ETTI's session dates.
+  const sessionsShown = (data?.sessions || []).filter((s) => !onlyFaculty || s.faculty_code === onlyFaculty)
+  const periods = useMemo(() => periodOptions(sessionsShown), [data, onlyFaculty]) // eslint-disable-line react-hooks/exhaustive-deps
   // Each menu offers what the menus before it leave: faculty, then
   // specialization, then series. A choice no longer offered counts as "all".
   const inFaculty = exams.filter((e) => !onlyFaculty || e.faculty_code === onlyFaculty)
@@ -226,28 +229,19 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
       <div className="ep-card ep-filters" role="search" aria-label="Filter all exams">
         <div className="ep-filter-row">
           <label className="ep-field">
-            <span>Period</span>
-            <select value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period">
-              <option value={UPCOMING}>From today on</option>
-              {periods.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {periodLabel(p)}
-                </option>
-              ))}
-              {/* An open session's period stays selectable even before anything is imported. */}
-              {period !== UPCOMING && period !== ALL && !periods.some((p) => p.key === period) && (
-                <option value={period}>{periodText(range.from, range.to)}</option>
-              )}
-              <option value={ALL}>All dates</option>
-            </select>
-          </label>
-          <label className="ep-field">
             <span>Faculty</span>
             <select
               value={onlyFaculty}
               onChange={(e) => {
-                setOnlyFaculty(e.target.value)
+                const code = e.target.value
+                setOnlyFaculty(code)
                 setSeriesFilter('') // series names belong to one faculty
+                // A session period of another faculty does not follow.
+                const own = (data?.sessions || []).some(
+                  (s) => (!code || s.faculty_code === code) && `${s.date_from}|${s.date_to}` === period
+                )
+                if (period !== UPCOMING && period !== ALL && !own && !(openSession && openSession.faculty_code === code))
+                  setPeriod(UPCOMING)
               }}
               aria-label="Faculty filter"
             >
@@ -257,6 +251,23 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
                   {f.code} · {f.name}
                 </option>
               ))}
+            </select>
+          </label>
+          <label className="ep-field">
+            <span>{onlyFaculty ? `Session of ${onlyFaculty}` : 'Period'}</span>
+            <select value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period">
+              <option value={UPCOMING}>From today on</option>
+              {periods.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {periodLabel(p)}
+                </option>
+              ))}
+              {/* An open session's period stays selectable even before anything is imported. */}
+              {period !== UPCOMING && period !== ALL && !periods.some((p) => p.key === period) &&
+                (!onlyFaculty || openSession?.faculty_code === onlyFaculty) && (
+                <option value={period}>{periodText(range.from, range.to)}</option>
+              )}
+              <option value={ALL}>All dates</option>
             </select>
           </label>
           <label className="ep-field">

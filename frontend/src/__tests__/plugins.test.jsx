@@ -374,7 +374,7 @@ describe('choosing a faculty first', () => {
     expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Choose your faculty', 'All exams'])
     expect(within(nav).getByRole('button', { name: 'Choose your faculty' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(await screen.findByRole('button', { name: /^AC/ }))
-    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Exams', 'Plan', 'All exams', 'Rooms'])
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['AC exams', 'Plan', 'All exams', 'Rooms'])
     expect(await screen.findByText('Sessions of AC')).toBeTruthy()
   })
 })
@@ -565,5 +565,40 @@ describe('steps and faculties', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect([...screen.getByLabelText('Your faculty').options].map((o) => o.value)).toContain('ARH')
+  })
+})
+
+describe('all exams: the period follows the faculty', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it("offers only the chosen faculty's sessions, by name", async () => {
+    const sessions = [
+      { id: 1, faculty_code: 'AC', name: 'Sesiunea de iarnă AC 2027', date_from: '2027-01-25', date_to: '2027-01-29', exams: 5 },
+      { id: 2, faculty_code: 'IE', name: null, date_from: '2027-02-01', date_to: '2027-02-12', exams: 4 }
+    ]
+    vi.stubGlobal('fetch', server({
+      'GET /overview': () => respond(200, { exams: [], sessions, faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] }),
+      'GET /overview?from=2027-02-01&to=2027-02-12': () => respond(200, { exams: [], sessions, faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] })
+    }))
+    localStorage.setItem('utcn-exam-view', 'overview')
+    render(<ExamsApp />)
+    const period = await screen.findByLabelText('Period')
+    fireEvent.change(period, { target: { value: 'all' } })
+    await vi.waitFor(() => expect([...period.options].length).toBe(4))
+    fireEvent.change(period, { target: { value: '2027-02-01|2027-02-12' } })
+    fireEvent.change(screen.getByLabelText('Faculty filter'), { target: { value: 'AC' } })
+    // IE's dates are gone; AC's session is listed by its name.
+    const labels = [...screen.getByLabelText('Period').options].map((o) => o.textContent)
+    expect(labels.some((l) => l.includes('Feb'))).toBe(false)
+    expect(labels).toContain('Sesiunea de iarnă AC 2027 · Mon 25 Jan – Fri 29 Jan 2027')
+    expect(screen.getByLabelText('Period').value).toBe('upcoming')
+    expect(screen.getByText('Session of AC')).toBeTruthy()
   })
 })

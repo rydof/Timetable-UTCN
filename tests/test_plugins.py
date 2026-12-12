@@ -49,7 +49,7 @@ def test_app_plans_a_session_in_its_own_database(monkeypatch):
                     headers=headers)
     sid = client.post(B + '/sessions', json={'date_from': '2027-01-25', 'date_to': '2027-01-29'},
                       headers=headers).get_json()['session']['id']
-    files = [{'filename': 'ac-cti-an2.csv', 'content': samples.read_sample('ac-cti-an2.csv')}]
+    files = [{'filename': f, 'content': samples.read_sample(f)} for f in ('ac-cti2-a.csv', 'ac-cti2-b.csv')]
     assert client.post(f'{B}/sessions/{sid}/import', json={'files': files}, headers=headers).status_code == 200
     response = client.post(f'{B}/sessions/{sid}/run', json={}, headers=headers)
     assert response.status_code == 200

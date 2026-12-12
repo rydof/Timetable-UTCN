@@ -10,7 +10,7 @@ from pathlib import Path
 from . import store
 from .availability import source_key
 
-DATA = Path(__file__).parent / 'data'
+DATA = Path(__file__).parent / 'demo_files'
 
 # email, name, label, building, capacity (None = not filled in yet), faculties
 ROOMS = (
@@ -25,7 +25,7 @@ ROOMS = (
     ('mem101@campus.example', 'Memorandumului - Sala 101', '101', 'Memorandumului', 90, ('IE',)),
     ('mem102@campus.example', 'Memorandumului - Sala 102', '102', 'Memorandumului', 45, ('IE',)),
 )
-SAMPLE_FILES = (('AC', 'ac-cti-an2.csv'), ('AC', 'ac-is-an3.csv'), ('IE', 'ie-an1.csv'))
+SAMPLE_FILES = (('AC', 'ac-cti2-a.csv'), ('AC', 'ac-cti2-b.csv'), ('AC', 'ac-is3.csv'), ('IE', 'ie-an1.csv'))
 SESSION = ('2027-01-25', '2027-01-29')
 
 # Timetable bookings in the session week: (email, title, start, end)

@@ -162,6 +162,80 @@ function SessionPicker({ call, faculty, setSessionId, config }) {
   )
 }
 
+// What a head of series writes in the file: four columns are enough.
+const GUIDE = [
+  ['disciplina', true, 'The subject.'],
+  ['profesor', true, 'The same spelling in every file.'],
+  ['data', true, 'The day chosen by the professor, e.g. 25.01.2027.'],
+  ['studenti', true, 'How many students sit the exam.'],
+  ['grupe', false, 'Empty when the whole series sits it; "30221, 30222" when only some groups do.'],
+  ['serie, specializare, an', false, 'Once, above the table (see the example). Without "serie", the file name is the series.'],
+  ['durata', false, 'Minutes; empty means 180 (one interval).'],
+  ['spatiere', false, 'Empty seats between students: empty or 0, 1 or 2.']
+]
+
+function FileGuide() {
+  return (
+    <details className="ep-guide">
+      <summary>What goes in the file?</summary>
+      <p className="ep-hint">
+        On top, what holds for the whole series, written once. Below it, one row per exam: four columns are
+        enough, the others stay empty when an exam needs nothing special. The template looks like this and
+        opens in Excel.
+      </p>
+      <div className="ep-sheet" role="img" aria-label="Example file: the series on top, then one row per exam">
+        <div className="ep-sheet-zone">
+          <span className="ep-sheet-tag">For the whole series, once</span>
+          <table>
+            <tbody>
+              <tr><th>serie</th><td>CTI2-A</td></tr>
+              <tr><th>specializare</th><td>CTI</td></tr>
+              <tr><th>an</th><td>2</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div className="ep-sheet-exams">
+          <span className="ep-sheet-tag">One row per exam</span>
+          <table>
+            <thead>
+              <tr>
+                <th>disciplina</th><th>profesor</th><th>data</th><th>studenti</th>
+                <th className="ep-sheet-opt">grupe</th><th className="ep-sheet-opt">durata</th>
+                <th className="ep-sheet-opt">spatiere</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Algoritmi</td><td>A. Popescu</td><td>25.01.2027</td><td>78</td><td /><td /><td /></tr>
+              <tr><td>Programare orientata pe obiecte</td><td>M. Ionescu</td><td>26.01.2027</td><td>52</td><td>30221, 30222</td><td>120</td><td>1</td></tr>
+              <tr><td>Baze de date</td><td>V. Marin</td><td>27.01.2027</td><td>75</td><td /><td /><td /></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <table className="ep-guide-table">
+        <thead>
+          <tr>
+            <th>Column</th>
+            <th>Needed</th>
+            <th>What to write</th>
+          </tr>
+        </thead>
+        <tbody>
+          {GUIDE.map(([column, needed, text]) => (
+            <tr key={column}>
+              <td>
+                <code>{column}</code>
+              </td>
+              <td>{needed ? 'Yes' : 'No'}</td>
+              <td>{text}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  )
+}
+
 function ImportBox({ call, faculty, detail, setDetail, config }) {
   const fileRef = useRef(null)
   const [busy, setBusy] = useState(false)
@@ -257,8 +331,8 @@ function ImportBox({ call, faculty, detail, setDetail, config }) {
           )}
         </p>
         <p className="ep-hint">
-          One CSV or JSON file per series. Uploading a file again replaces that file's exams and keeps
-          what you fixed. Leave "grupe" empty when the whole series sits the exam.
+          One CSV file per series. Uploading a file again replaces that file's exams and keeps what you
+          fixed.
         </p>
         <input
           ref={fileRef}
@@ -275,6 +349,7 @@ function ImportBox({ call, faculty, detail, setDetail, config }) {
           </button>
         )}
       </div>
+      <FileGuide />
       {files.length > 0 && (
         <div className="ep-files">
           <span className="ep-hint">Already imported:</span>
