@@ -1,0 +1,20 @@
+serie;IE1
+specializare;Inginerie electrica
+an;1
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Programarea calculatoarelor si limbaje de programare I;Conf.dr.ing. Simona Vlad;25.01.2027;151;;;
+Analiza matematica;Conf. dr. Adrian Holhos;29.01.2027;22;1113;120;
+Analiza matematica;Conf. dr. Adrian Holhos;29.01.2027;26;1115;180;
+Analiza matematica;Conf. dr. Adrian Holhos;29.01.2027;28;1114;180;
+Bazele electrotehnicii;Prof.dr.ing. Adina Giurgiuman;01.02.2027;151;;;
+Analiza matematica;Conf. dr. Adrian Holhos;05.02.2027;25;1112;120;
+Analiza matematica;Conf. dr. Adrian Holhos;05.02.2027;28;1116;180;
+Analiza matematica;Conf. dr. Adrian Holhos;05.02.2027;22;1111;180;
+Algebra, geometrie analitica si diferentiala;Lect. dr. Mihaela Berchesan;05.02.2027;22;1113;;
+Fizica I;Prof. dr. Eugen Culea;05.02.2027;54;1114, 1115;;
+Fizica I;Prof. dr. Eugen Culea;08.02.2027;44;1111, 1113;;
+Fizica I;Prof. dr. Eugen Culea;09.02.2027;53;1112, 1116;;
+Algebra, geometrie analitica si diferentiala;Lect. dr. Mihaela Berchesan;11.02.2027;22;1111;180;
+Algebra, geometrie analitica si diferentiala;Lect. dr. Mihaela Berchesan;11.02.2027;54;1114, 1115;180;
+Algebra, geometrie analitica si diferentiala;Lect. dr. Mihaela Berchesan;13.02.2027;53;1112, 1116;;

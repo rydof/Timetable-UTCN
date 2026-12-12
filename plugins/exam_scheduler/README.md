@@ -217,22 +217,27 @@ then confirm, to book the new slot).
 ```bash
 pip install -r requirements.lock
 cd frontend && npm ci && npm run build && cd ..
-python -m plugins.exam_scheduler.demo          # http://127.0.0.1:5050/?tab=exams
-python -m plugins.exam_scheduler.demo --fresh  # start over from the sample data
+python -m plugins.exam_scheduler.demo                   # http://127.0.0.1:5050/?tab=exams
+python -m plugins.exam_scheduler.demo --set scenarios   # the four scenarios only
+python -m plugins.exam_scheduler.demo --fresh           # start over from the sample data
 ```
 
-The database is `data/exam-demo.db`, kept between restarts (rooms, faculties,
-favourites, sessions). The first start fills it with eight real UTCN rooms for
-AC, IE and Architecture (FAU), P03 and the Instalatii aula shared by AC and IE,
-a simulated Timetable (amphitheatres A2 and A3 busy on 3 February from 11:00)
-and five series files built from real AC (Romanian and English lines), IE and
-FAU timetables (Session → "Load
-demo files"). `demo_files/README.md` walks through the four demonstration
-scenarios, in a three-week session (25 January – 14 February 2027): 24
-exams, 12 groups, 8 rooms, 5 exam days a series; a 75 and a 60 in the
-same interval; an exam that fits no room; and closing a room. Two series
-split one exam: in two short parts, and in two long ones. A database made
-before these files has the old rooms: start it with `--fresh`.
+Two sample sets, each with its own database kept between restarts (rooms,
+faculties, favourites, sessions); Session → "Load demo files" imports a
+faculty's files:
+
+- **full** (default, `data/exam-demo-full.db`): every series of AC (Calculatoare
+  and CTI, Romanian and English), IE (all four years and eight
+  specialisations, from the real winter-session schedule) and Architecture
+  (years 1–5): 44 series, about 250 exams, 19 real rooms, a few Timetable
+  bookings and one room whose timetable failed to import.
+  `demo_files/full/README.md` says what to look for and where the planner
+  falls short.
+- **scenarios** (`data/exam-demo-scenarios.db`): 24 exams, 12 groups, 8 rooms,
+  5 exam days a series, built for the four demonstration scenarios of
+  `demo_files/README.md`: a 75 and a 60 in the same interval; an exam that
+  fits no room; closing a room; a series split in two short parts and one in
+  two long ones.
 
 ## Files
 

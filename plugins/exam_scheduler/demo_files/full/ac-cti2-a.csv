@@ -1,0 +1,13 @@
+serie;CTI2-A
+specializare;Calculatoare si tehnologia informatiei
+an;2
+sectie;romana
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Circuite analogice si numerice;A. Peculea;26.01.2027;110;;;
+Matematici speciale in inginerie;I. Gavrea;29.01.2027;56;30221, 30222;90;1
+Matematici speciale in inginerie;I. Gavrea;29.01.2027;54;30223, 30224;90;1
+Baze de date;C. Cenan;02.02.2027;110;;;
+Programare orientata obiect;R. Brehar;05.02.2027;110;;;
+Algoritmi fundamentali;R. Portase;09.02.2027;110;;;
+Masurari electronice si senzori;R. Munteanu;12.02.2027;110;;;

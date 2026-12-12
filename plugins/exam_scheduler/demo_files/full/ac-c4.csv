@@ -1,0 +1,16 @@
+serie;C4
+specializare;Calculatoare
+an;4
+sectie;romana
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Sisteme distribuite;T. Cioara;25.01.2027;59;30241, 30242;180;1
+Sisteme distribuite;T. Cioara;25.01.2027;52;30243, 30244;180;1
+Autonomous Driving;fac.;27.01.2027;111;;;
+Sisteme de recunoastere a formelor;R. Varga;29.01.2027;111;;;
+Proiect. retele calcul.;E. Cebuc;01.02.2027;111;;;
+Proiectarea sistemelor de operare;A. Colesa;03.02.2027;111;;;
+Managementul proiectelor;M. Dinsoreanu;05.02.2027;111;;120;
+Proiectare baze date;C. Cenan;08.02.2027;45;;;
+Proiectarea translatoarelor;E. Chifu;08.02.2027;38;;;
+Proiectarea interfetelor utilizator;T. Stefanut;08.02.2027;38;;;

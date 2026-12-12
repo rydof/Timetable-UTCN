@@ -1,0 +1,13 @@
+serie;CTI3-EB
+specializare;Calculatoare si tehnologia informatiei
+an;3
+sectie;engleza
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Artificial intelligence;A. Groza;27.01.2027;75;;;
+Software engineering;E. Todoran;29.01.2027;75;;;
+Structure of computer systems;F. Lisman;01.02.2027;75;;;
+Economic law;R. Cordos;03.02.2027;75;;120;1
+Design with microprocessors;R. Danescu;05.02.2027;75;;;
+Graphic processing;A. Sabou;08.02.2027;75;;;
+Functional programming;R. Slavescu;10.02.2027;75;;;

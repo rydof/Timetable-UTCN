@@ -1,0 +1,14 @@
+serie;IE2
+specializare;Inginerie electrica
+an;2
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Teoria campului electromagnetic;Prof.dr.ing. Calin Munteanu;26.01.2027;139;;;
+Metode numerice;Conf.dr.ing. Levente Czumbil;30.01.2027;139;;;
+Masurari electrice si electronice;Prof.dr.ing. Radu Munteanu;04.02.2027;139;;;
+Electronica;Conf.dr.ing. Petre Teodosescu;08.02.2027;28;1121;40;
+Electronica;Conf.dr.ing. Petre Teodosescu;08.02.2027;28;1122;40;
+Electronica;Conf.dr.ing. Petre Teodosescu;08.02.2027;28;1123;40;
+Electronica;Conf.dr.ing. Petre Teodosescu;08.02.2027;27;1124;40;
+Electronica;Conf.dr.ing. Petre Teodosescu;08.02.2027;28;1125;40;
+Materiale electrotehnice;Conf.dr.ing. Antoniu Turcu;11.02.2027;139;;;

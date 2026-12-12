@@ -1,0 +1,13 @@
+serie;CTI1-A
+specializare;Calculatoare si tehnologia informatiei
+an;1
+sectie;romana
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Algebră liniară si geometrie analitica;D. Cimpean;25.01.2027;57;30211, 30212;90;1
+Algebră liniară si geometrie analitica;D. Cimpean;25.01.2027;27;30213;90;1
+Calcul diferential;A. Novac;28.01.2027;84;;;
+Programarea calculatoarelor;I. Costin;01.02.2027;84;;;
+Proiectare logica;C. Vancea;04.02.2027;84;;;
+Matematici speciale I;D. Rosca;08.02.2027;84;;;
+Fizica;M. Gabor;11.02.2027;84;;;

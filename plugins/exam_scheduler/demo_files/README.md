@@ -1,4 +1,8 @@
-# Demo exam files
+# Demo exam files: the four scenarios
+
+These are the files of the `scenarios` set
+(`python -m plugins.exam_scheduler.demo --set scenarios`). The demo's default
+set, with every series of AC, IE and Architecture, is in [full/](full/README.md).
 
 Example files as a head of series sends them, one file per series, for a
 three-week session from 25 January to 14 February 2027. As in a real session,
@@ -7,8 +11,8 @@ the series of one faculty sit on different days (CTI2-A from 25 January,
 CTI2-E from 26 January). Only the two architecture years share one day, 3
 February, for scenario 2. The planner gives each series its hours in turn
 (08:00, 11:00, 14:00, 17:00, 08:00, 11:00, 14:00, ...), so exams do not all
-start at 08:00 and the evening comes up now and then. The demo
-(`python -m plugins.exam_scheduler.demo`) offers each faculty its files with
+start at 08:00 and the evening comes up now and then. The demo offers each
+faculty its files with
 *Load demo files*; any of them can also be uploaded by hand on the Exams screen.
 
 | File | Faculty | Series | Exams |

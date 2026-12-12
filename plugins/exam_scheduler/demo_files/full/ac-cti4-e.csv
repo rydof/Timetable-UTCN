@@ -1,0 +1,16 @@
+serie;CTI4-E
+specializare;Calculatoare si tehnologia informatiei
+an;4
+sectie;engleza
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Operating systems design;A. Colesa;27.01.2027;134;;;
+Project Management;M. Dinsoreanu;29.01.2027;134;;120;
+Distributed systems;C. Pop;01.02.2027;134;;;
+Autonomous Driving - fac.;I. Muntean;03.02.2027;134;;;
+Pattern recognition systems;I. Giosan;05.02.2027;134;;;
+Computer Networks Design;E. Cebuc;08.02.2027;134;;;
+Management and communication;V.Maier;10.02.2027;134;;120;
+User interface design;D. Gorgan;12.02.2027;51;;;
+Database Design;M. Antal;12.02.2027;49;;;
+Translators design;E. Chifu;12.02.2027;48;;;

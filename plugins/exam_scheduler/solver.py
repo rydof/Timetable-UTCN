@@ -22,7 +22,9 @@ Objective, strictly in this order (lexicographic weights):
   3. fewest moves against the previous run
   4. parts of one exam (a series split by groups: same subject, professor
      and day) one after the other in the same room, as the professor would
-     sit them: short parts in one interval, long ones in consecutive ones
+     sit them: short parts in one interval, long ones in consecutive ones;
+     the same exam of several series (a common exam) in one interval, in
+     parallel rooms
   5. each exam at its series' hour: a series rotates through the intervals
      across its exams, in day order (08:00, 11:00, 14:00, 17:00, 08:00,
      11:00, 14:00, then again), so the evening comes up half as often as a
@@ -224,19 +226,35 @@ def hour_costs(problem):
 
 
 def _consecutive_parts(model, problem, exams, x):
-    """Indicators, one per placement of two parts of a split exam (same
-    subject and professor, no common group) one after the other in one room:
-    in one interval (short parts, packed) or in two where the second starts
-    as the first ends."""
+    """Indicators for exams that belong together (same subject and professor,
+    no common group):
+
+    - parts of one series (a split exam): one after the other in one room,
+      in one interval (short parts, packed) or in two where the second starts
+      as the first ends;
+    - the same exam of different series (a common exam): in one interval, in
+      parallel rooms, as a faculty seats a whole year at once."""
     bounds = {s: parse_slot(s) for s in problem.slots}
     follows = [(a, b) for a in problem.slots for b in problem.slots
                if a == b or (bounds[a] and bounds[b] and bounds[a][1] == bounds[b][0])]
     rooms = {room_id for (_, _, room_id) in x}
+    at = {}
+    for (exam_id, slot, _), literal in x.items():
+        at.setdefault((exam_id, slot), []).append(literal)
     result = []
     for i, first in enumerate(exams):
         for second in exams[i + 1:]:
             if (first.subject_key, first.professor_key) != (second.subject_key, second.professor_key) \
                     or set(first.groups) & set(second.groups):
+                continue
+            if norm(first.series) and norm(second.series) and norm(first.series) != norm(second.series):
+                for slot in problem.slots:
+                    lits_a, lits_b = at.get((first.id, slot)), at.get((second.id, slot))
+                    if lits_a and lits_b:
+                        both = model.NewBoolVar('')
+                        model.AddBoolOr(lits_a).OnlyEnforceIf(both)
+                        model.AddBoolOr(lits_b).OnlyEnforceIf(both)
+                        result.append(both)
                 continue
             for a, b in follows:
                 for room_id in rooms:

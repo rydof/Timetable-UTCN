@@ -5,6 +5,7 @@ reasons, pins, shared register, scenarios (a)-(g) and routes.
 of the solver's own candidate filter.
 """
 import io
+import itertools
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -340,6 +341,15 @@ def test_series_start_their_rotation_at_different_hours():
         [only] = series_exams(name, [n], first_id=n + 1)
         firsts.add(placed(solve(problem([only], rooms(40))))[only.id][0])
     assert len(firsts) > 1
+
+
+def test_a_common_exam_of_several_series_sits_at_once_in_parallel_rooms():
+    # IE year 3: Echipamente electrice for every specialisation, one lecturer, one day
+    common = [Exam(n, f'k{n}', 'Echipamente electrice', 'A. Botezan', (f'series S{n}',), 25, DAY, series=f'S{n}')
+              for n in range(1, 6)]
+    places = placed(solve(problem(common, rooms(30, 30, 30, 30, 30, 30))))
+    assert len({slot for slot, _ in places.values()}) == 1
+    assert len({room for _, room in places.values()}) == 5
 
 
 def test_split_parts_share_their_series_hour():
@@ -787,7 +797,7 @@ def test_an_older_database_gains_the_missing_faculties_once(tmp_path):
 def test_architecture_code_au_becomes_fau_with_its_rooms_sessions_and_bookings(tmp_path):
     db = samples.sqlite_db(tmp_path / 'au.db')
     with db() as conn:
-        samples.DEMO.seed(conn)
+        samples.SCENARIOS.seed(conn)
         conn.execute("UPDATE exam_faculties SET code = 'AU' WHERE code = 'FAU'")
         conn.execute("UPDATE exam_faculty_rooms SET faculty_code = 'AU' WHERE faculty_code = 'FAU'")
         conn.execute("INSERT INTO exam_sessions (faculty_code, date_from, date_to, created_at) VALUES ('AU', '2027-01-25', '2027-02-14', 'x')")
@@ -836,21 +846,25 @@ def test_demo_database_keeps_changes_across_restarts(tmp_path):
 
 # ── The demo's real-data scenarios (demo_files/README.md) ────────────────
 
-@pytest.fixture
-def demo_client(tmp_path):
+def sample_client(tmp_path, sample_set):
     db = samples.sqlite_db(tmp_path / 'demo.db')
     with db() as conn:
-        samples.DEMO.seed(conn)
+        sample_set.seed(conn)
     app = Flask(__name__)
     register_plugins(app, services={'is_admin': lambda: True, 'csrf_valid': lambda: True,
                                     'csrf_token': lambda: 't', 'db': db, 'demo': True,
-                                    'samples': samples.DEMO, 'room_inventory': samples.DEMO.inventory,
-                                    'room_availability': samples.DEMO.simulated_availability})
+                                    'samples': sample_set, 'room_inventory': sample_set.inventory,
+                                    'room_availability': sample_set.simulated_availability})
     return app.test_client()
 
 
-def demo_session(client, faculty):
-    start, end = samples.DEMO.session
+@pytest.fixture
+def demo_client(tmp_path):
+    return sample_client(tmp_path, samples.SCENARIOS)
+
+
+def demo_session(client, faculty, sample_set=samples.SCENARIOS):
+    start, end = sample_set.session
     sid = call(client, faculty, '/sessions', {'date_from': start, 'date_to': end})[1]['session']['id']
     names = [s['filename'] for s in call(client, faculty, '/samples')[1] if s['faculty'] == faculty]
     files = [{'filename': n, 'content': call(client, faculty, f'/samples/{n}')[1]['content']} for n in names]
@@ -1648,3 +1662,30 @@ def test_pins_that_only_clash_together_are_reported_not_crashed_on():
                 pins={1: ('08:00-11:00', None), 2: ('08:00-11:00', None), 3: ('08:00-11:00', None)})
     res = solve(p)
     assert res.status == 'pinned_invalid' and {i['exam_id'] for i in res.invalid} == {1, 2, 3}
+
+
+# ── The full demo set: every series of AC (CTI), IE and FAU ──────────────
+
+def test_full_demo_set_imports_cleanly_and_plans_every_exam_but_the_drawing_one(tmp_path):
+    assert samples.DEMO is samples.FULL
+    client = sample_client(tmp_path, samples.FULL)
+    left, total = [], 0
+    for faculty in ('AC', 'IE', 'FAU'):
+        sid = demo_session(client, faculty, samples.FULL)
+        status, data = call(client, faculty, f'/sessions/{sid}/run', {})
+        assert status == 200, data
+        exams = data['detail']['exams']
+        total += len(exams)
+        left += [e['subject'] for e in exams if not e['assignment']]
+        for a, b in itertools.combinations([e for e in exams if e['assignment']], 2):   # no room shared at once
+            if a['date'] == b['date'] and a['assignment']['room_id'] == b['assignment']['room_id']:
+                assert a['assignment']['slot'] != b['assignment']['slot'] or \
+                    (a['assignment']['sub_slot'] and a['assignment']['sub_slot'] != b['assignment']['sub_slot'])
+        if faculty == 'IE':
+            # Year 3's common exam: seven series at once, in seven rooms
+            common = [e['assignment'] for e in exams if e['subject'] == 'Echipamente electrice']
+            assert len(common) == 7 and len({a['slot'] for a in common}) == 1
+            assert len({a['room_id'] for a in common}) == 7
+        status, confirmed = call(client, faculty, f'/sessions/{sid}/confirm', {})
+        assert status == 200 and not confirmed['conflicts']
+    assert total > 240 and left == ['Geometrie descriptiva']          # 180 seats with free seats

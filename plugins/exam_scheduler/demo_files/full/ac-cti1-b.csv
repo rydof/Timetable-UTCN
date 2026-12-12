@@ -1,0 +1,12 @@
+serie;CTI1-B
+specializare;Calculatoare si tehnologia informatiei
+an;1
+sectie;romana
+
+disciplina;profesor;data;studenti;grupe;durata;spatiere
+Matematici speciale I;M. Rus;26.01.2027;63;;;
+Algebră liniară si geometrie analitica;V. Pop;29.01.2027;63;;;1
+Fizica;T. Petrisor;02.02.2027;63;;;
+Proiectare logica;D.F. Lisman;05.02.2027;63;;;
+Calcul diferential;A. Sintamarian;09.02.2027;63;;;
+Programarea calculatoarelor;I. Giosan;12.02.2027;63;;;

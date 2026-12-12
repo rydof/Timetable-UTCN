@@ -1,11 +1,17 @@
 """Demo data: rooms, their timetable calendars, series files and a simulated
-/availability-data.json. Used by demo.py (``DEMO``) and the tests (their own
-``SampleSet`` of synthetic files).
+/availability-data.json. Used by demo.py and the tests (which also have their
+own ``SampleSet`` of synthetic files).
 
-``DEMO`` follows real UTCN data (subjects, lecturers, group codes and room
-names from the AC, FAU and IE timetables and exam schedules of 2025-2027);
-student counts, capacities, dates and the timetable bookings are made up so
-that the four demonstration scenarios of demo_files/README.md hold.
+Two sets follow real UTCN data (subjects, lecturers, group codes and room
+names from the AC, FAU and IE timetables and exam schedules of 2025-2027):
+
+- ``FULL`` (the demo's default, ``DEMO``): every series of AC (Calculatoare
+  and CTI), IE and Architecture, so the planner can be watched on a whole
+  session (demo_files/full/README.md).
+- ``SCENARIOS``: 24 exams built so that the four demonstration scenarios of
+  demo_files/README.md hold.
+
+Student counts, capacities and the timetable bookings are made up.
 """
 from __future__ import annotations
 
@@ -74,7 +80,7 @@ class SampleSet:
 
 # Eight rooms. Names are real; capacities are not published, so these are
 # chosen for the scenarios. P03 and the Instalatii aula serve AC and IE.
-DEMO = SampleSet(
+SCENARIOS = SampleSet(
     directory=Path(__file__).parent / 'demo_files',
     rooms=(
         ('ac-40@campus.example', 'Baritiu 26-28 - Sala 40', '40', 'Baritiu 26-28', 80, ('AC',)),
@@ -105,6 +111,61 @@ DEMO = SampleSet(
     # A three-week winter session; each series sits one exam every 4-5 days.
     session=('2027-01-25', '2027-02-14'),
 )
+
+
+def _full_files():
+    directory = Path(__file__).parent / 'demo_files' / 'full'
+    names = sorted(p.name for p in directory.glob('*.csv'))
+    faculty = {'ac': 'AC', 'ie': 'IE', 'fau': 'FAU'}
+    return tuple((faculty[n.split('-')[0]], n) for n in names)
+
+
+# Every series of the three faculties: 44 series, about 250 exams. Room names
+# are real (AC legend, IE exam schedules, FAU timetable); capacities are not
+# published, so they are chosen to be plausible.
+FULL = SampleSet(
+    directory=Path(__file__).parent / 'demo_files' / 'full',
+    rooms=(
+        ('ac-40@campus.example', 'Baritiu 26-28 - Sala 40', '40', 'Baritiu 26-28', 150, ('AC',)),
+        ('ac-d01@campus.example', 'Dorobantilor 71-73 - Sala D01', 'D01', 'Dorobantilor 71-73', 140, ('AC',)),
+        ('ac-d21@campus.example', 'Baritiu 26-28 - Sala D21', 'D21', 'Baritiu 26-28', 60, ('AC', 'IE')),
+        ('ac-356@campus.example', 'Baritiu 26-28 - Sala 356', '356', 'Baritiu 26-28', 50, ('AC',)),
+        ('ac-26b@campus.example', 'Baritiu 28 - Sala 26B', '26B', 'Baritiu 28', 40, ('AC',)),
+        ('p03@campus.example', 'Baritiu 28 - Sala P03', 'P03', 'Baritiu 28', 100, ('AC', 'IE')),
+        ('aula-instalatii@campus.example', 'Instalatii - Aula', 'Aula Instalatii', '21 Decembrie 1989',
+         160, ('AC', 'IE')),
+        ('ie-p02@campus.example', 'Baritiu 28 - Sala P02', 'P02', 'Baritiu 28', 100, ('IE',)),
+        ('ie-d22@campus.example', 'Baritiu 26-28 - Sala D22', 'D22', 'Baritiu 26-28', 60, ('IE',)),
+        ('ie-h21@campus.example', 'Baritiu 28 - Sala H21', 'H21', 'Baritiu 28', 50, ('IE',)),
+        ('ie-318@campus.example', 'Baritiu 26-28 - Sala 318', '318', 'Baritiu 26-28', 40, ('IE',)),
+        ('ie-d04@campus.example', 'Dorobantilor 71-73 - Sala D04', 'D04', 'Dorobantilor 71-73', 40, ('IE',)),
+        ('ie-bt302@campus.example', 'Baritiu 8 - Sala BT 3.02', 'BT 3.02', 'Baritiu 8', 30, ('IE',)),
+        ('ie-bt303@campus.example', 'Baritiu 8 - Sala BT 3.03', 'BT 3.03', 'Baritiu 8', 30, ('IE',)),
+        ('ie-bt305@campus.example', 'Baritiu 8 - Sala BT 3.05', 'BT 3.05', 'Baritiu 8', 30, ('IE',)),
+        ('fau-a3@campus.example', 'Observatorului - Amfiteatrul A3', 'A3', 'Observatorului', 110, ('FAU',)),
+        ('fau-a2@campus.example', 'Observatorului - Amfiteatrul A2', 'A2', 'Observatorului', 70, ('FAU',)),
+        ('fau-109@campus.example', 'Observatorului - Atelier an 2 (sala 109)', '109', 'Observatorului', 60, ('FAU',)),
+        ('fau-rdm@campus.example', 'Observatorului - RD Mezanin', 'RD Mezanin', 'Observatorului', 45, ('FAU',)),
+    ),
+    files=_full_files(),
+    events=(
+        # Studio reviews take the big amphitheatre from 11:00 on two days.
+        ('fau-a3@campus.example', 'Proiectare de arhitectura - corectura', '2027-02-03T11:00:00',
+         '2027-02-03T20:00:00'),
+        ('fau-a3@campus.example', 'Proiectare de arhitectura - corectura', '2027-02-10T11:00:00',
+         '2027-02-10T20:00:00'),
+        # The only hall for 150 holds a conference the morning IE1 sits Bazele electrotehnicii.
+        ('aula-instalatii@campus.example', 'Conferinta studenteasca', '2027-02-01T08:00:00',
+         '2027-02-01T14:00:00'),
+        ('p03@campus.example', 'Sustinere proiecte de diploma', '2027-02-10T08:00:00', '2027-02-10T20:00:00'),
+        ('ac-d01@campus.example', 'Restante - Programarea calculatoarelor', '2027-01-28T14:00:00',
+         '2027-01-28T20:00:00'),
+    ),
+    failed=frozenset({'ie-bt305@campus.example'}),     # its timetable did not import: not offered
+    session=('2027-01-25', '2027-02-14'),
+)
+
+DEMO = FULL
 
 
 

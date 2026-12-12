@@ -3,13 +3,18 @@
     cd frontend && npm ci && npm run build && cd ..
     python -m plugins.exam_scheduler.demo          # http://127.0.0.1:5050/?tab=exams
 
-Runs on any OS (the full application needs Linux for its file locks). It
-keeps its database in data/exam-demo.db, so rooms, faculties, favourites and
-sessions survive a restart; the first start fills it with eight rooms of AC,
-IE and Architecture (FAU), two of them shared by AC and IE (see
-demo_files/README.md for the scenarios). ``--fresh`` starts over from that sample state. The
-timetable is simulated and the sample series files can be imported. There is
-no login, so bind it to localhost only. The other tabs show empty data.
+    python -m plugins.exam_scheduler.demo --set scenarios   # the four scenarios only
+
+Runs on any OS (the full application needs Linux for its file locks). Two
+sample sets: ``full`` (default) has every series of AC (Calculatoare and CTI),
+IE and Architecture (FAU), about 250 exams and 19 rooms
+(demo_files/full/README.md); ``scenarios`` has 24 exams and 8 rooms for the
+four demonstration scenarios (demo_files/README.md). Each set keeps its own
+database (data/exam-demo-full.db, data/exam-demo-scenarios.db), so rooms,
+faculties, favourites and sessions survive a restart; ``--fresh`` starts over
+from the sample state. The timetable is simulated and the sample series files
+can be imported with *Load demo files*. There is no login, so bind it to
+localhost only. The other tabs show empty data.
 """
 from __future__ import annotations
 
@@ -23,25 +28,28 @@ from plugins.exam_scheduler import samples
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / 'frontend' / 'dist'
-DEFAULT_DB = ROOT / 'data' / 'exam-demo.db'
+DEFAULT_DB = ROOT / 'data' / 'exam-demo-full.db'
+SETS = {'full': (samples.FULL, DEFAULT_DB),
+        'scenarios': (samples.SCENARIOS, ROOT / 'data' / 'exam-demo-scenarios.db')}
 
 
-def create_app(db_path=None, fresh=False):
+def create_app(db_path=None, fresh=False, sample_set=samples.DEMO):
     path = Path(db_path or DEFAULT_DB)
     path.parent.mkdir(parents=True, exist_ok=True)
     if fresh:
         path.unlink(missing_ok=True)
     db = samples.sqlite_db(path)
     with db() as conn:
-        samples.DEMO.seed(conn)      # only the first time: later edits are kept
+        sample_set.seed(conn)        # only the first time: later edits are kept
     app = Flask(__name__, static_folder=None)
     register_plugins(app, services={
         'is_admin': lambda: True,
         'csrf_valid': lambda: True,
         'csrf_token': lambda: 'demo',
         'db': db,
-        'room_inventory': samples.DEMO.inventory,
-        'room_availability': samples.DEMO.simulated_availability,
+        'samples': sample_set,
+        'room_inventory': sample_set.inventory,
+        'room_availability': sample_set.simulated_availability,
         'demo': True,
     })
 
@@ -66,8 +74,11 @@ def create_app(db_path=None, fresh=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=5050)
-    parser.add_argument('--db', type=Path, default=DEFAULT_DB, help='SQLite file (kept between runs)')
+    parser.add_argument('--set', choices=SETS, default='full', help='sample set (default: full)')
+    parser.add_argument('--db', type=Path, help='SQLite file, kept between runs (default: one per set)')
     parser.add_argument('--fresh', action='store_true', help='delete the database and start from the samples')
     args = parser.parse_args()
-    print(f'Exam planner demo: http://127.0.0.1:{args.port}/?tab=exams  (database: {args.db})')
-    create_app(args.db, args.fresh).run(host='127.0.0.1', port=args.port, debug=False)
+    sample_set, default_db = SETS[args.set]
+    db = args.db or default_db
+    print(f'Exam planner demo ({args.set}): http://127.0.0.1:{args.port}/?tab=exams  (database: {db})')
+    create_app(db, args.fresh, sample_set).run(host='127.0.0.1', port=args.port, debug=False)
