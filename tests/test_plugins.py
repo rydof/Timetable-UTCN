@@ -7,7 +7,7 @@ from flask import Flask
 
 import app
 from plugins import register_plugins
-from plugins.exam_scheduler import samples
+from tests.exam_fixtures import FIXTURE
 
 AUTH = {'Authorization': 'Basic ' + base64.b64encode(b'test-admin:test-password-only-92!').decode()}
 B = '/api/plugins/exam_scheduler'
@@ -36,20 +36,20 @@ def test_app_requires_admin_for_the_exam_planner():
 
 def test_app_plans_a_session_in_its_own_database(monkeypatch):
     services = app.app.extensions['timetable_services']
-    monkeypatch.setitem(services, 'room_availability', samples.simulated_availability)
-    monkeypatch.setitem(services, 'room_inventory', samples.inventory)
+    monkeypatch.setitem(services, 'room_availability', FIXTURE.simulated_availability)
+    monkeypatch.setitem(services, 'room_inventory', FIXTURE.inventory)
     client = app.app.test_client()
     assert client.post(B + '/sessions', json={}, headers=AUTH).status_code == 400   # no CSRF token
     token = client.get(B + '/session', headers=AUTH).get_json()['csrf_token']
     headers = {**AUTH, 'X-CSRF-Token': token, 'X-Faculty': 'AC'}
     rooms = client.post(B + '/rooms/sync', json={}, headers=headers).get_json()['rooms']
-    for email, *_, capacity, faculties in samples.ROOMS:
+    for email, *_, capacity, faculties in FIXTURE.rooms:
         room = next(r for r in rooms if r['email'] == email)
         client.post(f'{B}/rooms/{room["id"]}', json={'capacity': capacity, 'faculties': list(faculties)},
                     headers=headers)
     sid = client.post(B + '/sessions', json={'date_from': '2027-01-25', 'date_to': '2027-01-29'},
                       headers=headers).get_json()['session']['id']
-    files = [{'filename': f, 'content': samples.read_sample(f)} for f in ('ac-cti2-a.csv', 'ac-cti2-b.csv')]
+    files = [{'filename': f, 'content': FIXTURE.read_sample(f)} for f in ('ac-cti2-a.csv', 'ac-cti2-b.csv')]
     assert client.post(f'{B}/sessions/{sid}/import', json={'files': files}, headers=headers).status_code == 200
     response = client.post(f'{B}/sessions/{sid}/run', json={}, headers=headers)
     assert response.status_code == 200

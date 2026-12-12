@@ -1,12 +1,13 @@
-"""Local demo: the real frontend and this plugin on synthetic data.
+"""Local demo: the real frontend and this plugin on UTCN sample data.
 
     cd frontend && npm ci && npm run build && cd ..
     python -m plugins.exam_scheduler.demo          # http://127.0.0.1:5050/?tab=exams
 
 Runs on any OS (the full application needs Linux for its file locks). It
 keeps its database in data/exam-demo.db, so rooms, faculties, favourites and
-sessions survive a restart; the first start fills it with two faculties (AC,
-IE) that share rooms. ``--fresh`` starts over from that sample state. The
+sessions survive a restart; the first start fills it with eight rooms of AC,
+IE and Architecture (AU), two of them shared by AC and IE (see
+demo_files/README.md for the scenarios). ``--fresh`` starts over from that sample state. The
 timetable is simulated and the sample series files can be imported. There is
 no login, so bind it to localhost only. The other tabs show empty data.
 """
@@ -32,15 +33,15 @@ def create_app(db_path=None, fresh=False):
         path.unlink(missing_ok=True)
     db = samples.sqlite_db(path)
     with db() as conn:
-        samples.seed(conn)      # only the first time: later edits are kept
+        samples.DEMO.seed(conn)      # only the first time: later edits are kept
     app = Flask(__name__, static_folder=None)
     register_plugins(app, services={
         'is_admin': lambda: True,
         'csrf_valid': lambda: True,
         'csrf_token': lambda: 'demo',
         'db': db,
-        'room_inventory': samples.inventory,
-        'room_availability': samples.simulated_availability,
+        'room_inventory': samples.DEMO.inventory,
+        'room_availability': samples.DEMO.simulated_availability,
         'demo': True,
     })
 

@@ -14,6 +14,7 @@ from flask import Flask
 
 from plugins import register_plugins
 from plugins.exam_scheduler import samples, store
+from tests.exam_fixtures import FIXTURE
 from plugins.exam_scheduler.availability import blocked_slots, source_key
 from plugins.exam_scheduler.importer import parse_file, parse_files
 from plugins.exam_scheduler.model import Exam, Problem, Room
@@ -170,7 +171,7 @@ def test_g_two_faculties_confirming_the_same_room_cannot_both_succeed(tmp_path):
     path = tmp_path / 'register.db'
     db = samples.sqlite_db(path)
     with db() as conn:
-        samples.seed(conn)
+        FIXTURE.seed(conn)
         sessions = []
         for faculty in ('AC', 'IE'):
             sid = store.create_session(conn, faculty, '2027-01-25', '2027-01-29')
@@ -409,15 +410,16 @@ def client(tmp_path):
     return make_client(tmp_path)
 
 
-def make_client(tmp_path, admin=True, csrf=True, availability=samples.simulated_availability):
+def make_client(tmp_path, admin=True, csrf=True, availability=FIXTURE.simulated_availability):
     tmp_path.mkdir(parents=True, exist_ok=True)
     db = samples.sqlite_db(tmp_path / 'routes.db')
     with db() as conn:
-        samples.seed(conn)
+        FIXTURE.seed(conn)
     app = Flask(__name__)
     register_plugins(app, services={'is_admin': lambda: admin, 'csrf_valid': lambda: csrf,
                                     'csrf_token': lambda: 't', 'db': db, 'demo': True,
-                                    'room_inventory': samples.inventory, 'room_availability': availability})
+                                    'room_inventory': FIXTURE.inventory, 'room_availability': availability,
+                                    'samples': FIXTURE})
     return app.test_client()
 
 
@@ -435,7 +437,7 @@ def new_session(client, faculty, files):
     status, data = call(client, faculty, '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})
     assert status == 200
     sid = data['session']['id']
-    payload = [{'filename': f, 'content': samples.read_sample(f)} for f in files]
+    payload = [{'filename': f, 'content': FIXTURE.read_sample(f)} for f in files]
     status, data = call(client, faculty, f'/sessions/{sid}/import', {'files': payload})
     assert status == 200, data
     return sid
@@ -446,7 +448,7 @@ def test_problem_counts_the_other_faculties_that_list_each_room(tmp_path):
     from plugins.exam_scheduler.planner import build_problem
     db = samples.sqlite_db(tmp_path / 'shared.db')
     with db() as conn:
-        samples.seed(conn)
+        FIXTURE.seed(conn)
         a, b, c = [r['id'] for r in store.rooms(conn)[:3]]
         for room in (a, b, c):
             for faculty in store.rooms(conn, ids=[room])[0]['faculties']:
@@ -454,7 +456,7 @@ def test_problem_counts_the_other_faculties_that_list_each_room(tmp_path):
         for faculty, room in (('AC', a), ('AC', b), ('IE', b), ('AC', c), ('IE', c), ('ETTI', c)):
             store.set_room_faculty(conn, room, faculty, True)
         session = {'id': 0, 'faculty_code': 'AC', 'date_from': '2027-01-25', 'date_to': '2027-01-29'}
-        p = build_problem(conn, session, samples.inventory(), {})
+        p = build_problem(conn, session, FIXTURE.inventory(), {})
     assert a not in p.shared and p.shared[b] == 1 and p.shared[c] == 2
 
 
@@ -512,7 +514,7 @@ def test_reimport_keeps_pins_and_asks_before_removing_pinned_exams(client):
     bd = next(e for e in exams if e['subject'] == 'Baze de date')
     call(client, 'AC', f'/sessions/{ac}/exams/{alg["id"]}/pin', {'slot': '11:00-14:00', 'room_id': None})
     call(client, 'AC', f'/sessions/{ac}/exams/{bd["id"]}/pin', {'slot': '08:00-11:00', 'room_id': None})
-    content = samples.read_sample('ac-cti2-a.csv')
+    content = FIXTURE.read_sample('ac-cti2-a.csv')
     shorter = '\n'.join(line for line in content.splitlines() if not line.startswith('Baze de date'))
     files = [{'filename': 'ac-cti2-a.csv', 'content': shorter}]
     status, data = call(client, 'AC', f'/sessions/{ac}/import', {'files': files})
@@ -699,6 +701,75 @@ def test_demo_database_keeps_changes_across_restarts(tmp_path):
     assert 'ARH' in [f['code'] for f in again['faculties']]
     fresh = demo.create_app(path, fresh=True).test_client().get(B + '/rooms').get_json()
     assert next(r for r in fresh['rooms'] if r['id'] == room['id'])['capacity'] != 7
+
+
+# ── The demo's real-data scenarios (demo_files/README.md) ────────────────
+
+@pytest.fixture
+def demo_client(tmp_path):
+    db = samples.sqlite_db(tmp_path / 'demo.db')
+    with db() as conn:
+        samples.DEMO.seed(conn)
+    app = Flask(__name__)
+    register_plugins(app, services={'is_admin': lambda: True, 'csrf_valid': lambda: True,
+                                    'csrf_token': lambda: 't', 'db': db, 'demo': True,
+                                    'samples': samples.DEMO, 'room_inventory': samples.DEMO.inventory,
+                                    'room_availability': samples.DEMO.simulated_availability})
+    return app.test_client()
+
+
+def demo_session(client, faculty):
+    sid = call(client, faculty, '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['session']['id']
+    names = [s['filename'] for s in call(client, faculty, '/samples')[1] if s['faculty'] == faculty]
+    files = [{'filename': n, 'content': call(client, faculty, f'/samples/{n}')[1]['content']} for n in names]
+    status, data = call(client, faculty, f'/sessions/{sid}/import', {'files': files})
+    assert status == 200 and not data.get('errors'), data
+    return sid
+
+
+def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
+    exams = []
+    for faculty in ('AC', 'IE', 'AU'):
+        exams += call(demo_client, faculty, f'/sessions/{demo_session(demo_client, faculty)}')[1]['exams']
+    rooms = call(demo_client, 'AC', '/rooms')[1]['rooms']
+    units = {g for e in exams for g in (e['groups'] or [e['series']])}
+    assert len(exams) == 24 and len(units) == 12 and len({e['date'] for e in exams}) == 5
+    assert len(rooms) == 8 and all(r['capacity'] and not r['blocked'] for r in rooms)
+
+
+def test_demo_two_exams_in_the_same_interval_get_the_60_and_80_seat_rooms(demo_client):
+    sid = demo_session(demo_client, 'AU')
+    data = call(demo_client, 'AU', f'/sessions/{sid}/run', {})[1]
+    assert data['run']['stats']['scheduled'] == 8 and not data['run']['unscheduled']
+    rooms = {r['id']: r for r in data['detail']['rooms']}
+    day = {e['students']: e['assignment'] for e in data['detail']['exams'] if e['date'] == '2027-01-27'}
+    assert day[75]['slot'] == day[60]['slot'] == '08:00-11:00'
+    assert (rooms[day[75]['room_id']]['capacity'], rooms[day[60]['room_id']]['capacity']) == (80, 60)
+
+
+def test_demo_exactly_one_exam_fits_no_room_and_says_why(demo_client):
+    unscheduled = []
+    for faculty in ('AC', 'IE', 'AU'):
+        sid = demo_session(demo_client, faculty)
+        unscheduled += call(demo_client, faculty, f'/sessions/{sid}/run', {})[1]['run']['unscheduled']
+    [only] = unscheduled
+    assert only['subject'] == 'Masurari electrice si electronice'
+    assert only['reason'].startswith('Needs 140 seats')
+
+
+def test_demo_closing_a_room_moves_its_exam_and_keeps_the_fixed_one(demo_client):
+    sid = demo_session(demo_client, 'IE')
+    detail = call(demo_client, 'IE', f'/sessions/{sid}/run', {})[1]['detail']
+    day = [e for e in detail['exams'] if e['date'] == '2027-01-25']
+    fixed = next(e for e in day if e['series'] == 'IE2')           # Teoria campului electromagnetic
+    moved = next(e for e in day if e['series'] == 'ISE2')          # Metode numerice
+    assert fixed['assignment']['room_id'] != moved['assignment']['room_id']
+    call(demo_client, 'IE', f'/sessions/{sid}/exams/{fixed["id"]}/pin', dict(fixed['assignment']))
+    call(demo_client, 'IE', f'/rooms/{moved["assignment"]["room_id"]}', {'blocked': True})
+    after = {e['id']: e['assignment'] for e in call(demo_client, 'IE', f'/sessions/{sid}/run', {})[1]['detail']['exams']}
+    assert (after[fixed['id']]['slot'], after[fixed['id']]['room_id']) == (
+        fixed['assignment']['slot'], fixed['assignment']['room_id'])
+    assert after[moved['id']] and after[moved['id']]['room_id'] != moved['assignment']['room_id']
 
 
 def test_a_room_confirmed_by_another_faculty_cannot_be_fixed_at_that_interval(client):
@@ -893,7 +964,7 @@ def test_reimport_that_moves_an_exam_to_another_day_releases_its_old_place(clien
     sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
     call(client, 'AC', f'/sessions/{sid}/confirm', {})
-    moved = samples.read_sample('ac-cti2-a.csv').replace(
+    moved = FIXTURE.read_sample('ac-cti2-a.csv').replace(
         'Algoritmi;A. Popescu;25.01.2027', 'Algoritmi;A. Popescu;26.01.2027')
     payload = {'files': [{'filename': 'ac-cti2-a.csv', 'content': moved}]}
     status, data = call(client, 'AC', f'/sessions/{sid}/import', payload)
@@ -916,7 +987,7 @@ def test_reimport_that_moves_an_exam_to_another_day_releases_its_old_place(clien
 def test_reimport_with_a_new_date_drops_a_draft_place_without_asking(client):
     sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
-    moved = samples.read_sample('ac-cti2-a.csv').replace(
+    moved = FIXTURE.read_sample('ac-cti2-a.csv').replace(
         'Algoritmi;A. Popescu;25.01.2027', 'Algoritmi;A. Popescu;26.01.2027')
     status, data = call(client, 'AC', f'/sessions/{sid}/import',
                         {'files': [{'filename': 'ac-cti2-a.csv', 'content': moved}]})
@@ -1123,7 +1194,7 @@ def test_confirm_rechecks_timetable_occupancy_and_fails_closed(tmp_path):
     def avail(start=None, end=None, now=None):
         if fail_now[0]:
             raise RuntimeError('import running')
-        data = samples.simulated_availability(start, end, now)
+        data = FIXTURE.simulated_availability(start, end, now)
         data['events'] = list(data['events']) + extra
         return data
 

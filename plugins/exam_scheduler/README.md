@@ -212,12 +212,14 @@ python -m plugins.exam_scheduler.demo --fresh  # start over from the sample data
 ```
 
 The database is `data/exam-demo.db`, kept between restarts (rooms, faculties,
-favourites, sessions). The first start fills it with faculties AC and IE sharing rooms 40 and A1,
-a simulated Timetable (A1 booked Wednesday morning, room 205's import failed,
-room 204 without capacity) and three series files (Session → "Load demo files").
-Try: AC → new session 25–29 Jan 2027 → load files → Result → Run → Confirm; then
-IE → same steps: IE avoids the rooms AC confirmed, and D. Muresan (who examines
-at both) is never placed twice in one interval.
+favourites, sessions). The first start fills it with eight real UTCN rooms for
+AC, IE and Architecture (AU), P03 and the Instalatii aula shared by AC and IE,
+a simulated Timetable (amphitheatres A2 and A3 busy Wednesday from 11:00) and
+five series files built from real AC, IE and FAU timetables (Session → "Load
+demo files"). `demo_files/README.md` walks through the four demonstration
+scenarios: 24 exams, 12 groups, 8 rooms and 5 days; a 75 and a 60 in the
+same interval; an exam that fits no room; and closing a room. A database made
+before these files has the old rooms: start it with `--fresh`.
 
 ## Files
 

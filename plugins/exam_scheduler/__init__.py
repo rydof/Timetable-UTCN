@@ -720,22 +720,25 @@ def template():
                     headers={'Content-Disposition': 'attachment; filename="exams-template.csv"'})
 
 
-# ── Demo only: synthetic files ───────────────────────────────────────────
+# ── Demo only: sample files ──────────────────────────────────────────────
+
+def _sample_set():
+    from .samples import DEMO
+    return _services().get('samples') or DEMO
+
 
 @blueprint.get('/samples')
 def list_samples():
     if not _services().get('demo'):
         return _error('Not available.', 404)
-    from .samples import SAMPLE_FILES
-    return jsonify([{'faculty': f, 'filename': n} for f, n in SAMPLE_FILES])
+    return jsonify([{'faculty': f, 'filename': n} for f, n in _sample_set().files])
 
 
 @blueprint.get('/samples/<path:filename>')
 def get_sample(filename):
     if not _services().get('demo'):
         return _error('Not available.', 404)
-    from .samples import read_sample
     try:
-        return jsonify(filename=filename, content=read_sample(filename))
+        return jsonify(filename=filename, content=_sample_set().read_sample(filename))
     except KeyError:
         return _error('Unknown sample.', 404)

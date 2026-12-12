@@ -1,16 +1,57 @@
 # Demo exam files
 
-Example files as a head of series sends them, one file per series. The demo
-(`python -m plugins.exam_scheduler.demo`) offers them with *Load demo files*;
-any of them can also be uploaded by hand on the Exams screen, in a session
-from 25 to 29 January 2027.
+Example files as a head of series sends them, one file per series, for a
+session from 25 to 29 January 2027. The demo
+(`python -m plugins.exam_scheduler.demo`) offers each faculty its files with
+*Load demo files*; any of them can also be uploaded by hand on the Exams screen.
 
-| File | Faculty | What it shows |
-|---|---|---|
-| `ac-cti2-a.csv` | AC | the series zone on top (`serie`, `specializare`, `an`), a series split in two 90-minute halves (`grupe`, `durata`) that pack sequentially into one room (`08:00–09:30` and `09:30–11:00`), a shorter exam (`durata`), empty seats between students (`spatiere`) |
-| `ac-cti2-b.csv` | AC | the smallest complete file: the zone and the four needed columns |
-| `ac-is3.csv` | AC | no `serie`: the series is `specializare` + `an` ("IS 3") |
-| `ie-an1.csv` | IE | no zone at all: the file name is the series ("ie-an1") |
+| File | Faculty | Series | Exams |
+|---|---|---|---|
+| `ac-cti-an2-seria-a.csv` | AC | CTI year 2, series A, groups 30221–30224 | 6 |
+| `ie-an2-inginerie-electrica.csv` | IE | Electrical Engineering year 2, groups 1121–1125 | 5 |
+| `ie-an2-ise.csv` | IE | Power Systems Engineering (ISE) year 2, group 1521 | 5 |
+| `arh-an1.csv` | AU | Architecture year 1 (no groups: the year sits together) | 3 |
+| `arh-an2.csv` | AU | Architecture year 2 | 5 |
+
+## What is real and what is made up
+
+Real, from the faculties' own published pages:
+- **AC:** subjects, lecturers and group codes from the AC timetable for semester 1 of 2026/2027 (CTI year 2).
+- **IE:** subjects, lecturers and group codes from the IE winter 2026 exam schedule (year 2).
+- **Architecture:** subjects and course lecturers from the FAU course sheets for 2026/2027 (years 1 and 2).
+- **Rooms:** the room names, such as Sala 40, D21, P03, H21, BT 3.02, the Instalatii aula and amphitheatres A2 and A3.
+
+Made up so that the scenarios below hold:
+- **Numbers:** the student counts and room capacities, neither of which is published.
+- **Dates:** each exam was moved into the demo week.
+- **Spacing:** the one free seat between students for the IE measurements exam.
+- **Shared rooms:** which rooms each faculty lists.
+- **Bookings:** the timetable bookings.
+
+R. Munteanu teaches measurements at both AC and IE and is written the same way in both faculties' files, so the planner sees one person.
+
+## Scenarios
+
+1. **Test set: 24 exams, 12 groups, 8 rooms, 5 days.**
+   - Load the files for AC, IE and AU, one faculty at a time; together they make 24 exams.
+   - The 12 groups are the 10 group codes plus the two architecture years, each of which sits as one group.
+2. **Full session.** Switch to AU and run.
+   - All 8 exams are placed.
+   - On Wednesday 27 January the two amphitheatres host studio reviews from 11:00. That leaves Geometrie descriptiva (75 students, year 1) and Mecanica structurilor (60 students, year 2) only the 08:00–11:00 interval.
+   - With rooms of 60 and 80 seats, the 75 gets A3 (80) and the 60 gets A2 (60).
+3. **An exam does not fit.** Switch to IE and run.
+   - *Masurari electrice si electronice* for groups 1121–1125 needs 140 seats: 70 students with a free seat between them.
+   - The largest IE room (the Instalatii aula) has 120 seats, so the exam stays unscheduled with that reason shown.
+   - It is the only such exam in the whole set. The real exam was split over three rooms.
+4. **A room closes.** Stay on IE, after the run above.
+   - On Monday 25 January, *Teoria campului electromagnetic* (IE2) is in P03 and *Metode numerice* (ISE2) is in BT 3.02.
+   - Fix *Teoria campului electromagnetic* to its interval and room.
+   - On the Rooms screen, block BT 3.02.
+   - Run again. *Metode numerice* moves (to H21), and the fixed exam stays in P03 at 08:00.
+
+Also visible:
+- AC plans into its own Sala 40 and leaves the shared P03 and aula to IE.
+- On 26 January R. Munteanu is planned at both AC and IE at 08:00. Whichever faculty confirms second gets that clash back as a conflict.
 
 The format: "What goes in the file?" on the Exams screen, or `../README.md`
-(Exam file).
+(Exam file). The tests use their own synthetic files (`tests/exam_fixtures`).
