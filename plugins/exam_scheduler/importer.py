@@ -33,11 +33,12 @@ COLUMNS = {
     'code': ('cod', 'code'),
 }
 REQUIRED = ('subject', 'professor', 'date', 'students')
+# ';'-separated, like the exports: it opens in columns in a Romanian Excel.
 TEMPLATE = (
-    'cod,disciplina,profesor,data,serie,grupe,studenti,durata,spatiere,specializare,an\r\n'
-    'AC-CTI-2-ALG,Algoritmi,A. Popescu,2027-01-25,CTI2-A,,78,180,0,CTI,2\r\n'
-    'AC-CTI-2-POO-1,Programare orientata pe obiecte,M. Ionescu,26.01.2027,CTI2-A,30221;30222,52,120,1,CTI,2\r\n'
-    'AC-CTI-2-POO-2,Programare orientata pe obiecte,M. Ionescu,26.01.2027,CTI2-A,30223,26,120,1,CTI,2\r\n'
+    'cod;disciplina;profesor;data;serie;grupe;studenti;durata;spatiere;specializare;an\r\n'
+    'AC-CTI-2-ALG;Algoritmi;A. Popescu;2027-01-25;CTI2-A;;78;180;0;CTI;2\r\n'
+    'AC-CTI-2-POO-1;Programare orientata pe obiecte;M. Ionescu;26.01.2027;CTI2-A;30221, 30222;52;120;1;CTI;2\r\n'
+    'AC-CTI-2-POO-2;Programare orientata pe obiecte;M. Ionescu;26.01.2027;CTI2-A;30223;26;120;1;CTI;2\r\n'
 )
 _GROUP_SPLIT = re.compile(r'[|,;]')
 

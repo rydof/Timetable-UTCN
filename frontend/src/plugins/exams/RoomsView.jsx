@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { ask } from './ConfirmDialog'
 import { bookedText, matches, plural } from './examLib'
 
 const ADD_LIMIT = 60 // rows listed at once in "Add rooms"; the search narrows the rest
@@ -65,10 +66,14 @@ export default function RoomsView({ call, faculty }) {
     }
     const others = bookedText(room)
     if (others && (value === null || (room.capacity != null && value < room.capacity))) {
-      const ok = window.confirm(
-        `${room.label || room.name} already has confirmed exams (${others}).\n\n` +
-          'With fewer seats some of them may no longer fit, and those faculties will have to move them. Change the capacity anyway?'
-      )
+      const ok = await ask({
+        title: `Lower the capacity of ${room.label || room.name}?`,
+        body: [
+          `The room already has confirmed exams (${others}).`,
+          'With fewer seats some of them may no longer fit, and those faculties will have to move them.'
+        ],
+        confirm: 'Change the capacity'
+      })
       if (!ok) {
         input.value = room.capacity ?? ''
         return
@@ -77,14 +82,19 @@ export default function RoomsView({ call, faculty }) {
     if (!(await save(room, { capacity: value }))) input.value = room.capacity ?? ''
   }
 
-  function toggleBlock(room) {
+  async function toggleBlock(room) {
     const others = bookedText(room)
     if (
       !room.blocked &&
-      !window.confirm(
-        `Block ${room.label || room.name} for every faculty?\n\nNo exam will be planned in it until it is unblocked.` +
-          (others ? `\n\nIt already has confirmed exams (${others}): those faculties will have to move them.` : '')
-      )
+      !(await ask({
+        title: `Block ${room.label || room.name}?`,
+        body: [
+          'No faculty can plan an exam in it until it is unblocked.',
+          ...(others ? [`It already has confirmed exams (${others}): those faculties will have to move them.`] : [])
+        ],
+        confirm: 'Block the room',
+        tone: 'danger'
+      }))
     )
       return
     save(room, { blocked: !room.blocked })
@@ -95,10 +105,13 @@ export default function RoomsView({ call, faculty }) {
     const res = await call(`/rooms/${room.id}/faculty`, { on, force })
     if (res.status === 409 && res.data?.needs_confirmation) {
       setSaving((s) => ({ ...s, [room.id]: '' }))
-      const ok = window.confirm(
-        `${room.label || room.name} is fixed on ${plural(res.data.pinned.length, 'exam')}: ${res.data.pinned.join(', ')}.\n\n` +
-          'Remove it from your rooms and unfix it there? A fixed interval stays fixed.'
-      )
+      const ok = await ask({
+        title: `Remove ${room.label || room.name} from your rooms?`,
+        body: `It is fixed on ${plural(res.data.pinned.length, 'exam')}; it will be unfixed there. A fixed interval stays fixed.`,
+        items: res.data.pinned,
+        confirm: 'Remove and unfix',
+        tone: 'danger'
+      })
       return ok ? setMine(room, on, true) : false
     }
     if (!res.ok) {
@@ -357,8 +370,12 @@ function AddRooms({ rooms, faculty, buildings, saving, add, sync }) {
   const listed = candidates.slice(0, ADD_LIMIT)
 
   async function addAll() {
-    if (!window.confirm(`Add ${plural(candidates.length, 'room')}${building ? ` of ${building}` : ''} to the rooms of ${faculty}?`))
-      return
+    const ok = await ask({
+      title: `Add ${plural(candidates.length, 'room')} to ${faculty}?`,
+      body: `Every room ${building ? `of ${building} ` : ''}that matches the search becomes one of the rooms the planner may use for ${faculty}.`,
+      confirm: `Add ${plural(candidates.length, 'room')}`
+    })
+    if (!ok) return
     setBulk(true)
     for (const room of candidates) {
       if (!(await add(room))) break

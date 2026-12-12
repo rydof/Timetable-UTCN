@@ -27,7 +27,7 @@ function writeLocal(key, value) {
 }
 
 const VIEWS = [
-  ['session', 'Session', 'Upload the files and fix exams'],
+  ['session', 'Exams', "Choose the session, upload the files and fix the faculty's exams"],
   ['result', 'Plan', 'Run the planner and confirm the rooms'],
   ['overview', 'All exams', 'Every faculty, by faculty and series'],
   ['rooms', 'Rooms', "The rooms your faculty may use, and their capacity"]
@@ -139,7 +139,7 @@ export default function ExamsApp() {
     const saved = readLocal(VIEW_KEY)
     return VIEWS.some(([id]) => id === saved) ? saved : 'session'
   })
-  // An exam to scroll to and highlight on the Session screen ("Fix it").
+  // An exam to scroll to and highlight on the Exams screen ("Fix it").
   const [focusExam, setFocusExam] = useState(null)
   const [detail, setDetail] = useState(null)
   // Bumped when leaving the Rooms screen: blocks and capacities changed there

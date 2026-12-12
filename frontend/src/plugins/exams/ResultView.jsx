@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { ask } from './ConfirmDialog'
 import SessionBar from './SessionBar'
 import { href } from './examApi'
 import {
@@ -151,7 +152,7 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
         <p>
           <strong>No session open.</strong>
         </p>
-        <p className="ep-hint">Choose a session (or create one) on the Session screen first.</p>
+        <p className="ep-hint">Choose a session (or create one) on the Exams screen first.</p>
         <button type="button" className="btn primary" onClick={goToSession}>
           Choose a session
         </button>
@@ -186,10 +187,22 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
       else setMessage({ error: true, text: res.data?.error || 'The exam could not be fixed.' })
     },
     retract: async (examIds, subject) => {
-      const question = examIds
-        ? `Release the room of "${subject || 'this exam'}"?\n\nOther faculties can then take it. The exam stays in the plan as a draft until you run again.`
-        : `Release all ${plural(confirmedCount, 'confirmed room')} of this session?\n\nOther faculties can then take them.`
-      if (!window.confirm(question)) return
+      const ok = await ask(
+        examIds
+          ? {
+              title: `Release the room of ${subject || 'this exam'}?`,
+              body: 'Other faculties can then take it. The exam stays in the plan as a draft until you run the planner again.',
+              confirm: 'Release the room',
+              tone: 'danger'
+            }
+          : {
+              title: `Release all ${plural(confirmedCount, 'confirmed room')}?`,
+              body: 'Other faculties can then take them. The exams stay in the plan as drafts until you run the planner again.',
+              confirm: 'Release all',
+              tone: 'danger'
+            }
+      )
+      if (!ok) return
       const res = await act('/retract', examIds ? { exam_ids: examIds } : {}, 'retract')
       if (res.ok) {
         setMessage({ text: `Released ${plural(res.data.retracted, 'room')}. Run the planner again to update the plan.` })
@@ -223,13 +236,17 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
   }
 
   async function confirmPlan() {
-    const stale = notPlanned ? `\n\n${plural(notPlanned, 'exam')} added since the last run will not be included: run again first to place them.` : ''
-    if (
-      !window.confirm(
-        `Reserve ${plural(planned, 'room')} for ${session.faculty_code}?\n\nNo other faculty can take them until you retract them.${stale}`
-      )
-    )
-      return
+    const ok = await ask({
+      title: `Reserve ${plural(planned, 'room')} for ${session.faculty_code}?`,
+      body: [
+        'No other faculty can take them until you retract them.',
+        ...(notPlanned
+          ? [`${plural(notPlanned, 'exam')} added since the last run will not be included: run the planner again first to place them.`]
+          : [])
+      ],
+      confirm: 'Reserve the rooms'
+    })
+    if (!ok) return
     const res = await act('/confirm', {}, 'confirm')
     if (res.ok) {
       setConflicts(res.data.conflicts)
@@ -278,9 +295,6 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
       <a className="btn ghost" href={href(`/sessions/${session.id}/export.csv`)}>
         Export CSV
       </a>
-      <button type="button" className="btn ghost" onClick={() => window.print()}>
-        Print
-      </button>
     </>
   )
 

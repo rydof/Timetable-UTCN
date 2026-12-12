@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { ask } from './ConfirmDialog'
 
 // The university's faculties: opened from "Manage faculties" next to the
 // Faculty menu, because that is where a secretary looks for them.
@@ -37,8 +38,13 @@ export default function FacultiesDialog({ call, faculties, faculty, setConfig, o
   }, [])
 
   async function remove(f) {
-    if (!window.confirm(`Delete the faculty ${f.code} (${f.name})?\n\nIts list of rooms and its favourite rooms are deleted too.`))
-      return
+    const ok = await ask({
+      title: `Delete the faculty ${f.code}?`,
+      body: `${f.name}: its list of rooms and its favourite rooms are deleted too.`,
+      confirm: 'Delete the faculty',
+      tone: 'danger'
+    })
+    if (!ok) return
     setBusy(true)
     const res = await call(`/faculties/${encodeURIComponent(f.code)}/delete`, {})
     setBusy(false)

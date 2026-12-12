@@ -4,6 +4,7 @@ reasons, pins, shared register, scenarios (a)-(g) and routes.
 ``check_plan`` re-checks the hard rules from the raw fixture, independently
 of the solver's own candidate filter.
 """
+import io
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -483,19 +484,54 @@ def test_run_fails_closed_when_occupancy_is_unknown(tmp_path):
     assert call(client, 'AC', f'/sessions/{ac}/run', {})[0] == 503
 
 
+def read_csv(response):
+    """The rows of an exported file, checked the way Excel reads it."""
+    import csv as csv_module
+    raw = response.get_data()
+    assert raw.startswith(b'\xef\xbb\xbf')                       # UTF-8 BOM: diacritics intact
+    assert response.headers['Content-Type'].startswith('text/csv')
+    text = raw.decode('utf-8-sig')
+    rows = list(csv_module.reader(io.StringIO(text), delimiter=';'))
+    assert len({len(r) for r in rows}) == 1                        # every row has every column
+    return rows
+
+
 def test_export_and_template(client):
     ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
     call(client, 'AC', f'/sessions/{ac}/run', {})
-    csv_text = client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC').get_data(as_text=True)
-    assert csv_text.lstrip('﻿').startswith('data,interval,sala')
-    assert 'unscheduled' in csv_text and 'Needs 140 seats' in csv_text
-    assert ',30221;30222,' in csv_text and 'toata seria' in csv_text and ' | ' not in csv_text
-    rooms_in_csv = {row.split(',')[2] for row in csv_text.splitlines()[1:]} - {''}
+    rows = read_csv(client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC'))
+    header, body = rows[0], rows[1:]
+    assert header[:3] == ['data', 'interval', 'sala']
+    col = {name: i for i, name in enumerate(header)}
+    by_subject = {r[col['disciplina']]: r for r in body}
+    big = by_subject['Electronica digitala']
+    assert big[col['status']] == 'not scheduled' and big[col['motiv']].startswith('Needs 140 seats')
+    groups = {r[col['grupe']] for r in body}
+    assert '30221, 30222' in groups and 'toata seria' in groups
+    rooms_in_csv = {r[col['sala']] for r in body} - {''}
     assert rooms_in_csv and all(' - ' not in r and 'UTCN' not in r for r in rooms_in_csv)
     assert rooms_in_csv <= {'Sala 40', 'Sala BT 503', 'Sala P03', 'Sala P04', 'Aula A1', 'Sala 11'}
-    template = client.get(B + '/template.csv').get_data(as_text=True)
-    rows, errors = parse_file('t.csv', template, *PERIOD)
-    assert not errors and len(rows) == 3 and rows[0]["groups"] == []
+    template = client.get(B + '/template.csv')
+    assert read_csv(template)[0][0] == 'cod'
+    parsed, errors = parse_file('t.csv', template.get_data(as_text=True), *PERIOD)
+    assert not errors and len(parsed) == 3 and parsed[0]["groups"] == []
+    assert parsed[1]['groups'] == ['30221', '30222']
+
+
+def test_session_export_says_not_planned_yet_and_is_safe_in_excel(client, tmp_path):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    # Text Excel would run as a formula is written as plain text.
+    db = samples.sqlite_db(tmp_path / 'routes.db')
+    with db() as conn:
+        conn.execute("UPDATE exam_exams SET professor = '=HYPERLINK(\"x\")', subject = 'Analiză; matematică' "
+                     "WHERE session_id = ? AND subject = 'Algoritmi'", (ac,))
+    rows = read_csv(client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC'))
+    col = {name: i for i, name in enumerate(rows[0])}
+    assert {r[col['status']] for r in rows[1:]} == {'not planned yet'}      # never run: not "unscheduled"
+    odd = next(r for r in rows[1:] if r[col['disciplina']] == 'Analiză; matematică')
+    assert odd[col['profesor']] == "'=HYPERLINK(\"x\")"
+    over = read_csv(client.get(B + '/overview.csv'))
+    assert any(r[over[0].index('profesor')] == "'=HYPERLINK(\"x\")" for r in over[1:])
 
 
 def test_room_capacity_and_faculty_lists_are_saved(client):
@@ -656,9 +692,9 @@ def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
     response = client.get(B + '/overview.csv?only=AC')
     text = response.get_data(as_text=True)
     assert response.status_code == 200 and 'all-exams-AC' in response.headers['Content-Disposition']
-    header, first = text.lstrip('﻿').splitlines()[:2]
-    assert header.startswith('facultate,serie,specializare,an,data,interval,sala')
-    assert first.startswith('AC,CTI2-A,') and ',2027-01-25,' in first and 'not planned yet' in first
+    header, first = read_csv(response)[:2]
+    assert header[:7] == ['facultate', 'serie', 'specializare', 'an', 'data', 'interval', 'sala']
+    assert first[:2] == ['AC', 'CTI2-A'] and first[4] == '2027-01-25' and 'not planned yet' in first
 
 
 def test_overview_filters_by_series_specialization_and_status_like_the_screen(client):
@@ -680,9 +716,8 @@ def test_overview_filters_by_series_specialization_and_status_like_the_screen(cl
     assert call(client, '', '/overview?status=bogus')[1]['exams'] == every
     _, data = call(client, '', '/overview?q=algoritmi%20POPESCU')
     assert [e['subject'] for e in data['exams']] == ['Algoritmi']
-    text = client.get(B + '/overview.csv?series=CTI2-B').get_data(as_text=True)
-    rows = text.lstrip('\ufeff').splitlines()[1:]
-    assert rows and all(r.startswith('AC,CTI2-B,') for r in rows)
+    rows = read_csv(client.get(B + '/overview.csv?series=CTI2-B'))[1:]
+    assert rows and all(r[:2] == ['AC', 'CTI2-B'] for r in rows)
 
 
 def test_sessions_can_be_named_and_renamed(client):

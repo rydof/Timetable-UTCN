@@ -447,6 +447,47 @@ def retract(session_id):
         return jsonify(retracted=count, detail=_detail(conn, session))
 
 
+# ── CSV files: what Excel in a Romanian setup opens as it should ─────────
+#
+# ';' between columns (the list separator of a Romanian Windows, where ','
+# is the decimal comma: a ','-separated file opens in one column), a UTF-8
+# BOM so diacritics stay intact, groups as "30221, 30222" (never read as a
+# number), and a quote before any text Excel would run as a formula.
+
+CSV_DELIMITER = ';'
+_FORMULA_START = ('=', '+', '-', '@', '\t', '\r')
+
+
+def _cell(value):
+    if value is None:
+        return ''
+    if isinstance(value, str) and value.startswith(_FORMULA_START):
+        return "'" + value
+    return value
+
+
+def groups_text(groups):
+    return ', '.join(groups) if groups else 'toata seria'
+
+
+def _csv_response(header, rows, filename):
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=CSV_DELIMITER, lineterminator='\r\n')
+    writer.writerow(header)
+    writer.writerows([_cell(v) for v in row] for row in rows)
+    return Response('\ufeff' + out.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{filename}"'})
+
+
+def _status(exam, unscheduled):
+    """The exam's status in a session, as on the screen."""
+    if exam['confirmed']:
+        return 'confirmed'
+    if exam['assignment']:
+        return 'planned'
+    return 'unscheduled' if exam['id'] in unscheduled else 'not_planned'
+
+
 @blueprint.get('/sessions/<int:session_id>/export.csv')
 def export(session_id):
     with _db() as conn:
@@ -455,22 +496,26 @@ def export(session_id):
             return error
         detail = _detail(conn, session)
     rooms = {r['id']: r for r in detail['rooms']}
-    reasons = {u['exam_id']: u['reason'] for u in (detail['last_run'] or {}).get('unscheduled', [])}
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(['data', 'interval', 'sala', 'cladire', 'disciplina', 'profesor', 'serie', 'grupe',
-                     'studenti', 'spatiere', 'status', 'motiv'])
-    for exam in sorted(detail['exams'], key=lambda e: (e['date'], (e['assignment'] or {}).get('slot') or '~')):
-        place = exam['confirmed'] or exam['assignment']
+    last_run = detail['last_run'] or {}
+    reasons = ({u['exam_id']: u['reason'] for u in last_run.get('unscheduled', [])}
+               if last_run.get('status') == 'ok' else {})
+
+    def place_of(exam):
+        return exam['confirmed'] or exam['assignment']
+
+    rows = []
+    for exam in sorted(detail['exams'], key=lambda e: (e['date'], (place_of(e) or {}).get('slot') or '~',
+                                                      norm(e['subject']))):
+        place = place_of(exam)
         room = rooms.get(place['room_id'], {}) if place else {}
-        status = 'confirmed' if exam['confirmed'] else 'planned' if place else 'unscheduled'
-        writer.writerow([exam['date'], place['slot'] if place else '', short_room_name(room) if room else '',
-                         room.get('building') or '', exam['subject'], exam['professor'],
-                         exam.get('series') or '', ';'.join(exam['groups']) or 'toata seria', exam['students'], exam['spacing'], status,
-                         reasons.get(exam['id'], '')])
-    name = f'exams-{session["faculty_code"]}-{session["date_from"]}.csv'
-    return Response('﻿' + out.getvalue(), mimetype='text/csv',
-                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+        status = _status(exam, reasons)
+        rows.append([exam['date'], place['slot'] if place else '', short_room_name(room) if room else '',
+                     room.get('building') or '', exam['subject'], exam['professor'], exam.get('series') or '',
+                     groups_text(exam['groups']), exam['students'], exam['spacing'], STATUS_TEXT[status],
+                     reasons.get(exam['id'], '') if status == 'unscheduled' else ''])
+    return _csv_response(['data', 'interval', 'sala', 'cladire', 'disciplina', 'profesor', 'serie', 'grupe',
+                          'studenti', 'spatiere', 'status', 'motiv'], rows,
+                         f'exams-{session["faculty_code"]}-{session["date_from"]}.csv')
 
 
 # ── All exams of every faculty, by faculty and series (read only) ────────
@@ -511,25 +556,20 @@ def overview_csv():
     start, _, code = _overview_args()
     with _db() as conn:
         exams = _overview_exams(conn)
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(['facultate', 'serie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
-                     'disciplina', 'profesor', 'grupe', 'studenti', 'status', 'motiv'])
-    for exam in exams:
-        writer.writerow([exam['faculty_code'], exam['series'], exam['specialization'] or '', exam['year'] or '',
-                         exam['date'], exam['slot'] or '',
-                         short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
-                         exam['building'] or '', exam['subject'], exam['professor'],
-                         ';'.join(exam['groups']) or 'toata seria', exam['students'],
-                         STATUS_TEXT[exam['status']], exam['reason'] or ''])
+    rows = [[exam['faculty_code'], exam['series'], exam['specialization'] or '', exam['year'] or '',
+             exam['date'], exam['slot'] or '',
+             short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
+             exam['building'] or '', exam['subject'], exam['professor'], groups_text(exam['groups']),
+             exam['students'], STATUS_TEXT[exam['status']], exam['reason'] or '']
+            for exam in exams]
     name = 'all-exams' + (f'-{code}' if code else '') + (f'-{start}' if start else '') + '.csv'
-    return Response('﻿' + out.getvalue(), mimetype='text/csv',
-                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+    return _csv_response(['facultate', 'serie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
+                          'disciplina', 'profesor', 'grupe', 'studenti', 'status', 'motiv'], rows, name)
 
 
 @blueprint.get('/template.csv')
 def template():
-    return Response('﻿' + TEMPLATE, mimetype='text/csv',
+    return Response('\ufeff' + TEMPLATE, mimetype='text/csv',
                     headers={'Content-Disposition': 'attachment; filename="exams-template.csv"'})
 
 

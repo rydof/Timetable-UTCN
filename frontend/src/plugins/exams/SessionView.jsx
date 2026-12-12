@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { ask } from './ConfirmDialog'
 import FavoritesPicker from './FavoritesPicker'
 import PeriodPicker from './PeriodPicker'
 import SessionBar from './SessionBar'
@@ -46,15 +47,17 @@ function SessionPicker({ call, faculty, setSessionId, config }) {
   }, [call, faculty])
 
   async function remove(s) {
-    const booked = s.confirmed
-      ? ` Its ${plural(s.confirmed, 'confirmed room')} will be released for the other faculties.`
-      : ''
-    if (
-      !window.confirm(
-        `Delete the session "${sessionTitle(s)}" and its ${plural(s.exams, 'exam')}?${booked}\n\nThis cannot be undone.`
-      )
-    )
-      return
+    const ok = await ask({
+      title: `Delete ${sessionTitle(s)}?`,
+      body: [
+        `Its ${plural(s.exams, 'exam')} are deleted with it.`,
+        ...(s.confirmed ? [`Its ${plural(s.confirmed, 'confirmed room')} will be released for the other faculties.`] : []),
+        'This cannot be undone.'
+      ],
+      confirm: 'Delete the session',
+      tone: 'danger'
+    })
+    if (!ok) return
     const res = await call(`/sessions/${s.id}/delete`, {})
     if (res.ok) {
       setSessions(res.data.sessions)

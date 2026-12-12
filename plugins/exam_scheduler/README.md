@@ -19,7 +19,7 @@ names a session (empty: the period is shown). The booking intervals are fixed
 
 ## Screens
 
-Tabs: **Session**, **Plan**, **All exams**, **Rooms** (the last tab used is
+Tabs: **Exams**, **Plan**, **All exams**, **Rooms** (the last tab used is
 remembered). Until a faculty is chosen only *Choose your faculty* (one button
 per faculty, and *Add it* for a faculty not listed yet) and *All exams* are
 shown. Every session screen starts with three
@@ -40,7 +40,7 @@ sessions.
    faculty has confirmed exams in it asks first. A room with the faculty's
    confirmed exams cannot be removed until they are retracted; one fixed on
    exams asks, then is unfixed there (a fixed interval stays).
-2. **Session**: the faculty's sessions (tagged In progress / Upcoming / Past),
+2. **Exams**: the faculty's sessions (tagged In progress / Upcoming / Past),
    a new session from a calendar range and a name (suggested from the period,
    e.g. "Sesiunea de iarnă AC 2027"; *Rename* on the session's title changes
    it), then the files: drag and drop (or
@@ -55,7 +55,7 @@ sessions.
    shows its status (Confirmed / Draft, not reserved / Not scheduled with the
    reason / Not planned yet). A session can be deleted (its confirmed rooms
    are released).
-3. **Plan**: Run, Confirm (reserve the rooms), Retract, Export CSV, Print.
+3. **Plan**: Run, Confirm (reserve the rooms), Retract, Export CSV.
    Confirm and Retract ask first, saying what will happen. *Fix* keeps an exam
    where it is on the next runs, only in your plan; *Confirm* books the room in
    the shared register, so no other faculty can take it, until *Retract*. The
@@ -75,8 +75,8 @@ sessions.
    professor, series, group, specialization, room) and status chips with
    counts. Drafts of other faculties read "Draft, not
    reserved" so nobody mistakes them for bookings. Faculties can be collapsed;
-   *Open … sessions* switches to that faculty. Export CSV (exactly the exams shown) and
-   Print (one block per series).
+   *Open … sessions* switches to that faculty. Export CSV (exactly the exams shown;
+   printing the page gives one block per series).
 
 Room names in reasons are short: "Aula A1 (DAIC)" rather than
 "UTCN - DAIC - Aula A1".
@@ -155,3 +155,19 @@ faculty; Outlook login will replace the selector, design §14) · `samples.py`,
 `ExamsApp` tabs and faculty, `SessionBar` steps, `SessionView`, `ResultView`
 (Plan), `OverviewView` (All exams), `RoomsView`, `examLib` pure helpers. Tests: `tests/test_exam_scheduler.py`,
 `tests/test_plugins.py`, `frontend/src/__tests__/plugins.test.jsx`.
+
+## Questions and files
+
+Every question before an action (reserve, release, delete, block, remove,
+add many rooms) is the planner's own dialog (`ConfirmDialog.jsx`, `ask()`),
+not the browser's popup: a title, what will happen, the exams concerned if
+any, and buttons named after the action; for what cannot be undone the
+button is red and the focus starts on *Cancel*. Esc or a click outside
+cancels.
+
+Every CSV file (session export, all exams, template) is written for Excel on
+a Romanian Windows: `;` between columns, UTF-8 with a BOM (diacritics stay
+intact), groups as "30221, 30222" (never read as a decimal number), and a
+`'` before any text starting with `=`, `+`, `-` or `@` so Excel never runs
+it as a formula. The importer reads both `;` and `,` files.
+

@@ -356,9 +356,6 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
             >
               Export CSV
             </a>
-            <button type="button" className="btn ghost" onClick={() => window.print()}>
-              Print
-            </button>
           </span>
         </div>
       </div>
