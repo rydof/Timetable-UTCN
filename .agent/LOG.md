@@ -27,3 +27,9 @@ did: Staged and committed AGENTS.md, CLAUDE.md, GEMINI.md, and .agent/ on feat/p
 files: AGENTS.md, CLAUDE.md, GEMINI.md, .agent/STATE.md, .agent/LOG.md
 tests: not re-run (documentation/state files only)
 next: Done
+
+## 2026-12-12 12:49 | Gemini 4 Neon (Medium) | Exam Session Scheduler Plugin
+did: Implemented exam_scheduler backend (validator, availability, synthetic_data, exact B&B solver, blueprint, README) and frontend (ExamSchedulerTab, ScheduleView, api, css) on feat/exam-scheduler
+files: plugins/installed/exam_scheduler/*, frontend/src/plugins/installed/exam_scheduler/*, tests/test_exam_scheduler_*.py, frontend/src/__tests__/exam-scheduler.test.jsx
+tests: .venv/bin/pytest -q → 196 passed; vitest exam-scheduler+plugins+admin-workspace → 12 passed; vite build → ok
+next: Ready for review on feat/exam-scheduler
