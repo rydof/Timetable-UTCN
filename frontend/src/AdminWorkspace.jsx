@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Icon from './Icon'
 import ImportSummary, { CalendarImportStatus } from './ImportSummary'
-import PluginManagerPanel from './plugins/PluginManagerPanel'
 
 export default function AdminWorkspace({
   calendars,
@@ -557,7 +556,6 @@ export default function AdminWorkspace({
           </div>
         </div>
       </section>
-      <PluginManagerPanel />
       {sessionRemaining !== null && (
         <p className="admin-session">
           Session: {Math.max(0, Math.ceil(sessionRemaining / 60))} minutes

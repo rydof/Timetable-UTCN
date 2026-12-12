@@ -1,128 +1,554 @@
-import React, { useState } from 'react'
-import {
-  render,
-  screen,
-  fireEvent,
-  waitFor,
-  cleanup
-} from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  PluginProvider,
-  PluginNavTabs,
-  PluginActiveTab,
-  PluginSlot,
-  PluginErrorBoundary
-} from '../plugins/PluginContext'
-import PluginManagerPanel from '../plugins/PluginManagerPanel'
-import { registerPlugin, unregisterPlugin } from '../plugins/registry'
+import React from 'react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { plugins } from '../plugins'
+import ExamsApp from '../plugins/exams/ExamsApp'
+import FavoritesPicker from '../plugins/exams/FavoritesPicker'
+import { resetToken, setFaculty } from '../plugins/exams/examApi'
+import { changeText, examStatus, examsByDay, filterOptions, groupOverview, matches, roomChoices, sessionSteps, sessionTitle, suggestSessionName, takenAllDay, takenBy } from '../plugins/exams/examLib'
+import { href } from '../plugins/exams/examApi'
 
-afterEach(() => {
-  cleanup()
-  vi.restoreAllMocks()
+const rooms = [
+  { id: 1, name: 'Baritiu - Sala 40', label: '40', capacity: 80, faculties: ['AC'] },
+  { id: 2, name: 'Baritiu - Sala BT 503', label: 'BT 503', capacity: 60, faculties: ['AC'] }
+]
+const exam = (id, subject, extra = {}) => ({
+  id, subject, professor: 'A. Pop', groups: ['30221'], students: 50, spacing: 0,
+  date: '2027-01-25', source_file: 'ac.csv', code: null, pin: null, assignment: null,
+  confirmed: null, favorites: [], change: null, ...extra
+})
+const detail = {
+  session: { id: 5, faculty_code: 'AC', date_from: '2027-01-25', date_to: '2027-01-29' },
+  rooms,
+  slots: ['08:00-11:00', '11:00-14:00'],
+  exams: [
+    exam(1, 'Algorithms', {
+      assignment: { slot: '11:00-14:00', room_id: 2 },
+      change: { kinds: ['room'], from: { slot: '11:00-14:00', room_id: 1 } }
+    }),
+    exam(2, 'Databases', { confirmed: { slot: '08:00-11:00', room_id: 1 }, assignment: { slot: '08:00-11:00', room_id: 1 } }),
+    exam(3, 'Electronics', { students: 140 })
+  ],
+  last_run: {
+    status: 'ok', optimal: true,
+    stats: { exams: 3, scheduled: 2, moved: 1, favorites: 0, with_favorites: 0 },
+    unscheduled: [{ exam_id: 3, subject: 'Electronics', code: 'capacity', reason: 'Needs 140 seats; no faculty room has that many.' }]
+  }
+}
+
+function respond(status, body) {
+  return Promise.resolve({ ok: status < 300, status, json: async () => body })
+}
+
+function server(routes = {}) {
+  return vi.fn((url, options = {}) => {
+    const path = url.replace('/api/plugins/exam_scheduler', '')
+    const key = `${options.method || 'GET'} ${path}`
+    if (routes[key]) return routes[key](options)
+    if (path === '/session') return respond(200, { csrf_token: 't' })
+    if (path === '/config')
+      return respond(200, { faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: detail.slots, demo: false })
+    if (path === '/sessions/5') return respond(200, detail)
+    if (path === '/sessions') return respond(200, { sessions: [] })
+    return respond(404, {})
+  })
+}
+
+describe('Exam sessions plugin', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('is a tab on the main page', () => {
+    expect(plugins.map((p) => p.id)).toContain('exams')
+  })
+
+  it('sends the faculty with every request', async () => {
+    const fetch = server()
+    vi.stubGlobal('fetch', fetch)
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    const call = fetch.mock.calls.find(([url]) => url.endsWith('/sessions/5'))
+    expect(call[1].headers['X-Faculty']).toBe('AC')
+  })
+
+  it('shows the plan grid, the moved mark and why an exam is unscheduled', async () => {
+    vi.stubGlobal('fetch', server())
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    expect(await screen.findByText(/Needs 140 seats/)).toBeTruthy()
+    expect(screen.getByText('Room changed · was 11:00–14:00 · 40')).toBeTruthy()
+    expect(screen.getAllByText('Confirmed').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Confirm (1)' })).toBeTruthy()
+  })
+
+  it('stops on invalid pins and offers to unfix them', async () => {
+    vi.stubGlobal('fetch', server({
+      'POST /sessions/5/run': () => respond(409, {
+        run: { status: 'pinned_invalid', invalid: [{ exam_id: 1, kind: 'pin', subject: 'Algorithms', reasons: ['40 in 08:00-11:00: booked in the Timetable.'] }] },
+        detail
+      })
+    }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Run again' }))
+    const alert = await screen.findByText('Fixed exams that can no longer be kept')
+    expect(within(alert.closest('div')).getByRole('button', { name: 'Unfix' })).toBeTruthy()
+  })
+
+  it('lists import errors with file and row', async () => {
+    vi.stubGlobal('fetch', server({
+      'POST /sessions/5/import': () => respond(400, {
+        errors: [{ file: 'cti.csv', row: 'row 3', message: '"studenti" must be a whole number above 0.' }]
+      })
+    }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    const input = screen.getByLabelText('Exam files')
+    const file = new File(['x'], 'cti.csv', { type: 'text/csv' })
+    fireEvent.change(input, { target: { files: [file] } })
+    expect(await screen.findByText(/cti.csv, row 3:/)).toBeTruthy()
+  })
+
+  it('asks secretaries without an admin session to sign in', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => respond(401, { error: 'Sign in' })))
+    render(<ExamsApp />)
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeTruthy()
+  })
+
+  it('groups exams by day and describes changes', () => {
+    expect(examsByDay(detail.exams).map(([d, e]) => [d, e.length])).toEqual([['2027-01-25', 3]])
+    expect(changeText({ kinds: ['time', 'room'], from: { slot: '08:00-11:00', room_id: 1 } }, () => '40'))
+      .toBe('Moved · was 08:00–11:00 · 40')
+  })
 })
 
-describe('Frontend plugin system', () => {
-  it('renders nothing for disabled plugins', () => {
-    render(
-      <PluginProvider
-        initialPlugins={[
-          { id: 'example_announcements', name: 'Campus Announcements', enabled: false }
-        ]}
-      >
-        <PluginNavTabs activeTab="schedule" onSelectTab={() => {}} />
-        <PluginSlot name="main-top" />
-      </PluginProvider>
+describe('favourite rooms picker', () => {
+  it('lets any room of the faculty be ticked, blocked or too small included', () => {
+    const onToggle = vi.fn()
+    const name = (id) => ({ 1: '40', 2: 'BT 503', 3: 'P03', 9: 'Room 9' })[id]
+    const choices = [
+      { id: 1, name: '40', capacity: 80, reason: '' },
+      { id: 2, name: 'BT 503', capacity: 60, reason: '' },
+      { id: 3, name: 'P03', capacity: 40, reason: 'blocked' },
+      { id: 4, name: 'P04', capacity: 30, reason: 'too small' },
+      { id: 9, name: 'Room 9', capacity: null, reason: "not in the faculty's list", foreign: true },
+    ]
+    const { rerender } = render(
+      <FavoritesPicker exam={exam(1, 'Algorithms', { favorites: [2, 3] })} choices={choices}
+        roomName={name} onToggle={onToggle} />
     )
-    expect(screen.queryByRole('button', { name: 'Announcements' })).toBeNull()
-    expect(screen.queryByRole('region', { name: 'Campus announcements' })).toBeNull()
-  })
-
-  it('renders nav tab, active tab, and slot when enabled', () => {
-    function Harness() {
-      const [tab, setTab] = useState('schedule')
-      return (
-        <PluginProvider
-          initialPlugins={[
-            {
-              id: 'example_announcements',
-              name: 'Campus Announcements',
-              description: 'Example plugin',
-              enabled: true
-            }
-          ]}
-        >
-          <PluginNavTabs activeTab={tab} onSelectTab={setTab} />
-          <PluginSlot name="main-top" />
-          <PluginActiveTab activeTab={tab} onFallback={setTab} />
-        </PluginProvider>
-      )
-    }
-
-    render(<Harness />)
-    expect(screen.getByRole('region', { name: 'Campus announcements' })).toBeTruthy()
-    const navBtn = screen.getByRole('button', { name: 'Announcements' })
-    fireEvent.click(navBtn)
-    expect(screen.getByRole('button', { name: 'Test backend endpoint' })).toBeTruthy()
-  })
-
-  it('isolates plugin render errors with PluginErrorBoundary', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    function Broken() {
-      throw new Error('boom')
-    }
-    registerPlugin({
-      id: 'broken_test',
-      slots: { 'main-top': Broken }
-    })
-    try {
-      render(
-        <PluginProvider
-          initialPlugins={[{ id: 'broken_test', name: 'Broken', enabled: true }]}
-        >
-          <div>Host content</div>
-          <PluginSlot name="main-top" />
-        </PluginProvider>
-      )
-      expect(screen.getByText('Host content')).toBeTruthy()
-      expect(screen.getByRole('alert').textContent).toContain('broken_test')
-    } finally {
-      unregisterPlugin('broken_test')
-      spy.mockRestore()
-    }
-  })
-
-  it('loads and toggles plugins in PluginManagerPanel', async () => {
-    const plugin = {
-      id: 'example_announcements',
-      name: 'Campus Announcements',
-      description: 'Example plugin',
-      version: '1.0.0',
-      enabled: false,
-      has_backend: true,
-      has_frontend: true
-    }
-    global.fetch = vi.fn(async (url, init) => {
-      if (String(url).endsWith('/admin/api/plugins')) {
-        return { ok: true, json: async () => ({ plugins: [plugin] }) }
-      }
-      if (String(url).endsWith('/toggle') && init?.method === 'POST') {
-        return {
-          ok: true,
-          json: async () => ({ plugin: { ...plugin, enabled: true } })
-        }
-      }
-      return { ok: false, json: async () => ({}) }
-    })
-
-    render(<PluginManagerPanel />)
-    const toggle = await screen.findByRole('switch', {
-      name: 'Toggle Campus Announcements'
-    })
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    fireEvent.click(toggle)
-    await waitFor(() =>
-      expect(toggle.getAttribute('aria-checked')).toBe('true')
+    const button = screen.getByRole('button', { name: /Favourite rooms for Algorithms/ })
+    expect(button.textContent).toContain('BT 503 +1')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    fireEvent.click(button)
+    let boxes = screen.getAllByRole('checkbox')
+    expect(boxes.map((b) => [b.checked, b.disabled])).toEqual(
+      [[false, false], [true, false], [true, false], [false, false], [false, true]])
+    // Only names and seats: no reasons, nothing greyed.
+    expect(screen.getAllByRole('group')[0].textContent).toBe('40 (80)BT 503 (60)P03 (40)P04 (30)Room 9')
+    expect(document.querySelector('.ep-favpick-option.unavailable')).toBeNull()
+    fireEvent.click(boxes[3])
+    expect(onToggle).toHaveBeenCalledWith(4, true)
+    fireEvent.click(boxes[2])
+    expect(onToggle).toHaveBeenCalledWith(3, false)
+    // After unticking, the blocked room is still listed and can be ticked again.
+    rerender(
+      <FavoritesPicker exam={exam(1, 'Algorithms', { favorites: [2] })} choices={choices}
+        roomName={name} onToggle={onToggle} />
     )
+    boxes = screen.getAllByRole('checkbox')
+    expect(boxes).toHaveLength(5)
+    expect([boxes[2].checked, boxes[2].disabled]).toEqual([false, false])
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
+  it('orders usable rooms first and gives the others a reason', () => {
+    const list = [
+      { id: 1, name: 'P03', label: 'P03', capacity: 40, blocked: true },
+      { id: 2, name: 'BT 503', label: 'BT 503', capacity: 60, blocked: false },
+      { id: 3, name: 'P04', label: 'P04', capacity: 30, blocked: false },
+      { id: 4, name: '204', label: '204', capacity: null, blocked: false },
+    ]
+    const result = roomChoices(list, exam(1, 'X', { students: 35 }), [9])
+    expect(result.map((c) => [c.name, c.reason])).toEqual([
+      ['BT 503', ''], ['P03', 'blocked'], ['P04', 'too small'], ['204', 'no capacity'],
+      ['Room 9', "not in the faculty's list"]])
+  })
+})
+
+describe('rooms confirmed by other faculties', () => {
+  it('names who confirmed a room at a day and interval', () => {
+    const taken = [
+      { date: '2027-01-25', slot: '08:00-11:00', room_id: 1, faculty_code: 'AC' },
+      { date: '2027-01-25', slot: '11:00-14:00', room_id: 1, faculty_code: 'AC' },
+    ]
+    expect(takenBy(taken, '2027-01-25', '08:00-11:00', 1)).toBe('AC')
+    expect(takenBy(taken, '2027-01-25', '14:00-17:00', 1)).toBeNull()
+    expect(takenBy(taken, '2027-01-26', '08:00-11:00', 1)).toBeNull()
+    expect(takenAllDay(taken, '2027-01-25', ['08:00-11:00', '11:00-14:00'], 1)).toBe(true)
+    expect(takenAllDay(taken, '2027-01-25', ['08:00-11:00', '14:00-17:00'], 1)).toBe(false)
+  })
+})
+
+
+const overviewExam = (id, faculty, series, date, slot, extra = {}) => ({
+  id, faculty_code: faculty, faculty_name: faculty === 'AC' ? 'Automation' : 'Electrical', session_id: 1,
+  series, subject: `Subject ${id}`, professor: 'A. Pop', groups: [], students: 30, spacing: 0, duration: 180,
+  date, specialization: null, year: null, status: slot ? 'confirmed' : 'not_planned', slot,
+  room_id: slot ? 1 : null, room: slot ? '40' : null, room_name: null, building: slot ? 'Baritiu' : null,
+  reason: null, ...extra
+})
+
+describe('all exams, by faculty and series', () => {
+  const exams = [
+    overviewExam(1, 'IE', 'ie-an1', '2027-01-25', '08:00-11:00'),
+    overviewExam(2, 'AC', 'CTI10-A', '2027-01-25', '08:00-11:00'),
+    overviewExam(3, 'AC', 'CTI2-B', '2027-01-26', null),
+    overviewExam(4, 'AC', 'CTI2-B', '2027-01-25', '11:00-14:00'),
+    overviewExam(5, 'AC', '(no series)', '2027-01-24', '08:00-11:00'),
+    overviewExam(6, 'AC', 'CTI2-B', '2027-01-25', '08:00-11:00', { status: 'planned' })
+  ]
+
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('groups by faculty, then series in natural order, then day and interval', () => {
+    const groups = groupOverview(exams)
+    expect(groups.map((g) => g.code)).toEqual(['AC', 'IE'])
+    expect(groups[0].series.map((s) => s.name)).toEqual(['CTI2-B', 'CTI10-A', '(no series)'])
+    expect(groups[0].series[0].exams.map((e) => e.id)).toEqual([6, 4, 3])
+  })
+
+  it('is shown without choosing a faculty, with drafts told apart from bookings', async () => {
+    const fetch = server({
+      'GET /overview?from=2026-12-12': () => respond(200, {
+        exams, sessions: [{ id: 1, faculty_code: 'AC', date_from: '2027-01-25', date_to: '2027-01-29', exams: 5 }],
+        faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: []
+      })
+    })
+    vi.stubGlobal('fetch', fetch)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 10))
+    render(<ExamsApp />)
+    expect(await screen.findByText('Which faculty are you planning for?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'All exams' }))
+    expect(await screen.findByText('Series CTI2-B')).toBeTruthy()
+    vi.useRealTimers()
+    const ac = screen.getByRole('region', { name: 'Faculty AC' })
+    expect(within(ac).getAllByText('Draft, not reserved').length).toBe(1)
+    expect(within(ac).getByText('Not planned yet')).toBeTruthy()
+    // Search and the status chips narrow the list.
+    fireEvent.change(screen.getByLabelText('Search exams'), { target: { value: 'ie-an' } })
+    expect(screen.queryByRole('region', { name: 'Faculty AC' })).toBeNull()
+    expect(screen.getByRole('region', { name: 'Faculty IE' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Search exams'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Draft/ }))
+    expect(screen.getAllByRole('region', { name: /^Faculty / }).map((r) => r.getAttribute('aria-label'))).toEqual(['Faculty AC'])
+    // Collapsing a faculty hides its series.
+    fireEvent.click(screen.getByRole('button', { name: 'All 6' }))
+    fireEvent.click(within(screen.getByRole('region', { name: 'Faculty IE' })).getByRole('button', { expanded: true }))
+    expect(screen.queryByText('Series ie-an1')).toBeNull()
+  })
+
+  it('builds download links that already have a query', () => {
+    setFaculty('AC')
+    expect(href('/overview.csv?from=2027-01-25')).toBe('/api/plugins/exam_scheduler/overview.csv?from=2027-01-25&faculty=AC')
+    expect(href('/template.csv')).toBe('/api/plugins/exam_scheduler/template.csv?faculty=AC')
+  })
+})
+
+describe('session steps and statuses', () => {
+  it('names the next step from the exams and the last run', () => {
+    expect(sessionSteps({ exams: [], last_run: null }).next).toBe('import')
+    expect(sessionSteps({ exams: [exam(1, 'A')], last_run: null }).next).toBe('run')
+    expect(sessionSteps(detail).next).toBe('confirm')
+    const done = { exams: [exam(1, 'A', { confirmed: { slot: 's', room_id: 1 } })], last_run: { status: 'ok', unscheduled: [] } }
+    expect(sessionSteps(done).next).toBe('done')
+    // A run that placed nothing sends the secretary back to fix the causes and run again.
+    const none = { exams: [exam(1, 'A')], last_run: { status: 'ok', unscheduled: [{ exam_id: 1, reason: 'x' }] } }
+    expect(sessionSteps(none).next).toBe('run')
+    // An exam imported after the run sends the secretary back to Run.
+    expect(sessionSteps({ ...detail, exams: [...detail.exams, exam(9, 'New')] }).next).toBe('run')
+    expect(detail.exams.map((e) => examStatus(e, detail.last_run))).toEqual(['planned', 'confirmed', 'unscheduled'])
+  })
+
+  it('searches without accents or case', () => {
+    expect(matches('programare obiecte', 'Programare orientată pe obiecte')).toBe(true)
+    expect(matches('muresan', 'D. Mureșan')).toBe(true)
+    expect(matches('xyz', 'Algoritmi')).toBe(false)
+  })
+})
+
+describe('plan screen safeguards', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('asks before reserving rooms and does nothing when cancelled', async () => {
+    const confirmRoute = vi.fn(() => respond(200, { booked: 1, conflicts: [], detail }))
+    vi.stubGlobal('fetch', server({ 'POST /sessions/5/confirm': confirmRoute }))
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm (1)' }))
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining('Reserve 1 room for AC?'))
+    expect(confirmRoute).not.toHaveBeenCalled()
+    ask.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm (1)' }))
+    expect(await screen.findByText('Reserved 1 room.')).toBeTruthy()
+  })
+
+  it('jumps from a not scheduled exam to its row in the list', async () => {
+    vi.stubGlobal('fetch', server())
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show in the list' }))
+    const row = await screen.findByText('Electronics')
+    expect(row.closest('tr').className).toContain('ep-flash')
+  })
+
+  it('filters the exam list to those that need attention', async () => {
+    vi.stubGlobal('fetch', server())
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: /Need attention/ }))
+    expect(screen.queryByText('Algorithms')).toBeNull()
+    expect(screen.getByText('Electronics')).toBeTruthy()
+  })
+})
+
+describe('choosing a faculty first', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('hides Session, Plan and Rooms until a faculty is chosen', async () => {
+    localStorage.setItem('utcn-exam-view', 'result')
+    vi.stubGlobal('fetch', server())
+    render(<ExamsApp />)
+    expect(await screen.findByText('Which faculty are you planning for?')).toBeTruthy()
+    const nav = screen.getByRole('navigation', { name: 'Exam planner' })
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Choose your faculty', 'All exams'])
+    expect(within(nav).getByRole('button', { name: 'Choose your faculty' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(await screen.findByRole('button', { name: /^AC/ }))
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Session', 'Plan', 'All exams', 'Rooms'])
+    expect(await screen.findByText('Sessions of AC')).toBeTruthy()
+  })
+})
+
+describe('rooms of the faculty', () => {
+  const allRooms = [
+    { id: 1, name: 'UTCN - Baritiu - Sala 40', label: '40', building: 'Baritiu', capacity: 80, blocked: false, faculties: ['AC', 'IE'], booked: {} },
+    { id: 2, name: 'UTCN - Baritiu - Sala 41', label: '41', building: 'Baritiu', capacity: 40, blocked: false, faculties: ['IE'], booked: { IE: 2 } },
+    { id: 3, name: 'UTCN - Observator - Sala 9', label: '9', building: 'Observator', capacity: null, blocked: false, faculties: [], booked: {} }
+  ]
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-view', 'rooms')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('lists only its own rooms and adds others from the whole list, one link at a time', async () => {
+    const link = vi.fn((options) => {
+      const body = JSON.parse(options.body)
+      return respond(200, { room: { ...allRooms[1], faculties: body.on ? ['AC', 'IE'] : ['IE'] } })
+    })
+    vi.stubGlobal('fetch', server({ 'GET /rooms': () => respond(200, { rooms: allRooms, slots: [] }), 'POST /rooms/2/faculty': link }))
+    render(<ExamsApp />)
+    expect(await screen.findByText('Rooms of AC')).toBeTruthy()
+    expect(screen.getByText('UTCN - Baritiu - Sala 40')).toBeTruthy()
+    expect(screen.queryByText('UTCN - Baritiu - Sala 41')).toBeNull()
+    // No checkbox per faculty, no booking intervals.
+    expect(screen.queryByRole('checkbox', { name: /may use/ })).toBeNull()
+    expect(screen.queryByText('Booking intervals')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '+ Add rooms' }))
+    const picker = screen.getByRole('region', { name: 'Add rooms' })
+    expect(within(picker).queryByText('40')).toBeNull()
+    fireEvent.change(within(picker).getByLabelText('Search all rooms'), { target: { value: '41' } })
+    fireEvent.click(within(picker).getByRole('button', { name: 'Add UTCN - Baritiu - Sala 41' }))
+    expect(await screen.findByText('UTCN - Baritiu - Sala 41')).toBeTruthy()
+    expect(JSON.parse(link.mock.calls[0][0].body)).toEqual({ on: true, force: false })
+  })
+
+  it('asks before blocking a room other faculties have confirmed exams in', async () => {
+    const mine = allRooms.map((r) => ({ ...r, faculties: [...r.faculties, 'AC'] }))
+    const save = vi.fn(() => respond(200, { room: { ...mine[1], blocked: true } }))
+    vi.stubGlobal('fetch', server({ 'GET /rooms': () => respond(200, { rooms: mine, slots: [] }), 'POST /rooms/2': save }))
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<ExamsApp />)
+    await screen.findByText('Rooms of AC')
+    const row = screen.getByText('UTCN - Baritiu - Sala 41').closest('tr')
+    fireEvent.click(within(row).getByRole('button', { name: 'Block' }))
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining('IE 2'))
+    expect(save).not.toHaveBeenCalled()
+  })
+})
+
+describe('session names', () => {
+  it('suggests a name from the period and falls back to the period', () => {
+    expect(suggestSessionName('AC', '2027-01-25', '2027-02-10')).toBe('Sesiunea de iarnă AC 2027')
+    expect(suggestSessionName('ETTI', '2027-06-10', '2027-07-01')).toBe('Sesiunea de vară ETTI 2027')
+    expect(suggestSessionName('IE', '2027-08-25', '2027-09-10')).toBe('Sesiunea de restanțe IE 2027')
+    expect(suggestSessionName('AC', '', '')).toBe('')
+    expect(sessionTitle({ name: 'Iarna', date_from: '2027-01-25', date_to: '2027-01-29' })).toBe('Iarna')
+    expect(sessionTitle({ name: null, date_from: '2027-01-25', date_to: '2027-01-29' })).toContain('2027')
+  })
+
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('renames the open session in place', async () => {
+    const rename = vi.fn(() => respond(200, { session: { ...detail.session, name: 'Sesiune de iarna AC' } }))
+    vi.stubGlobal('fetch', server({ 'POST /sessions/5/rename': rename }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Rename the session' }))
+    fireEvent.change(screen.getByLabelText('Session name'), { target: { value: 'Sesiune de iarna AC' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Sesiune de iarna AC')).toBeTruthy()
+    expect(JSON.parse(rename.mock.calls[0][0].body)).toEqual({ name: 'Sesiune de iarna AC' })
+  })
+})
+
+describe('all exams: specialization and series filters', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('offers values in natural order with the missing one last', () => {
+    expect(filterOptions(['CTI10-A', '(no series)', 'CTI2-B', 'CTI2-B'], '(no series)')).toEqual(['CTI2-B', 'CTI10-A', '(no series)'])
+  })
+
+  it('narrows by specialization, then series, and exports what is shown', async () => {
+    const list = [
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { specialization: 'CTI' }),
+      overviewExam(2, 'AC', 'CTI2-B', '2027-01-26', '08:00-11:00', { specialization: 'CTI' }),
+      overviewExam(3, 'AC', 'IS3-A', '2027-01-26', '11:00-14:00', { specialization: 'IS' }),
+      overviewExam(4, 'IE', 'ie-an1', '2027-01-25', '08:00-11:00'),
+      overviewExam(5, 'AC', '(no series)', '2027-01-27', null),
+      overviewExam(6, 'IE', '(no series)', '2027-01-27', null)
+    ]
+    vi.stubGlobal('fetch', server({
+      'GET /overview': () => respond(200, { exams: list, sessions: [], faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] })
+    }))
+    localStorage.setItem('utcn-exam-view', 'overview')
+    render(<ExamsApp />)
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText('Series CTI2-A')
+    const series = () => [...screen.getByLabelText('Series filter').options].map((o) => o.value)
+    expect(series()).toEqual(['', 'AC|CTI2-A', 'AC|CTI2-B', 'AC|IS3-A', 'AC|(no series)', 'IE|ie-an1', 'IE|(no series)'])
+    expect([...screen.getByLabelText('Series filter').querySelectorAll('optgroup')].map((g) => g.label)).toEqual(['AC', 'IE'])
+    // "No series given" of IE does not bring AC's along: the faculty narrows too.
+    fireEvent.change(screen.getByLabelText('Series filter'), { target: { value: 'IE|(no series)' } })
+    expect(screen.getAllByRole('region', { name: /^Faculty / }).map((r) => r.getAttribute('aria-label'))).toEqual(['Faculty IE'])
+    expect(screen.getByLabelText('Faculty filter').value).toBe('IE')
+    expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toContain('only=IE')
+    expect(screen.queryByText('Series ie-an1')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }))
+    fireEvent.change(screen.getByLabelText('Specialization filter'), { target: { value: 'CTI' } })
+    expect(series()).toEqual(['', 'CTI2-A', 'CTI2-B'])  // one faculty left: plain names
+    expect(screen.queryByText('Series IS3-A')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Series filter'), { target: { value: 'CTI2-B' } })
+    expect(screen.queryByText('Series CTI2-A')).toBeNull()
+    expect(screen.getByText('Series CTI2-B')).toBeTruthy()
+    const link = screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')
+    expect(link).toContain('spec=CTI')
+    expect(link).toContain('series=CTI2-B')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the filters' }))
+    expect(screen.getByText('Series IS3-A')).toBeTruthy()
+  })
+})
+
+describe('steps and faculties', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('takes the secretary to the step clicked, ringing it and moving the focus there', async () => {
+    vi.stubGlobal('fetch', server())
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: /Confirm the rooms/ }))
+    const confirm = await screen.findByRole('button', { name: 'Confirm (1)' })
+    await vi.waitFor(() => expect(confirm.className).toContain('ep-spotlight'))
+    expect(document.activeElement).toBe(confirm)
+  })
+
+  it('manages the faculties from the Faculty menu, not from Rooms', async () => {
+    const add = vi.fn(() =>
+      respond(200, { faculties: [{ code: 'AC', name: 'Automation' }, { code: 'ARH', name: 'Architecture' }, { code: 'IE', name: 'Electrical' }] })
+    )
+    vi.stubGlobal('fetch', server({ 'POST /faculties': add }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Manage faculties' }))
+    const dialog = screen.getByRole('dialog', { name: 'Faculties' })
+    expect(within(dialog).getByRole('button', { name: 'Delete faculty AC' }).disabled).toBe(true)
+    fireEvent.change(within(dialog).getByLabelText('Faculty code'), { target: { value: 'arh' } })
+    fireEvent.change(within(dialog).getByLabelText('Faculty name'), { target: { value: 'Architecture' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add faculty' }))
+    expect(await within(dialog).findByText('ARH')).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect([...screen.getByLabelText('Your faculty').options].map((o) => o.value)).toContain('ARH')
   })
 })

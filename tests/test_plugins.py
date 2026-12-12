@@ -1,132 +1,71 @@
+"""The plugin loader and how app.py exposes its services to plugins."""
 import base64
+from datetime import date
+
 import pytest
+from flask import Flask
+
 import app
+from plugins import register_plugins
+from plugins.exam_scheduler import samples
+
+AUTH = {'Authorization': 'Basic ' + base64.b64encode(b'test-admin:test-password-only-92!').decode()}
+B = '/api/plugins/exam_scheduler'
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    return app.app.test_client()
+def test_broken_plugin_is_skipped(monkeypatch):
+    import importlib
+    real_import = importlib.import_module
+
+    def failing(name, *args):
+        if name == 'plugins.exam_scheduler':
+            raise ImportError('broken plugin')
+        return real_import(name, *args)
+
+    monkeypatch.setattr(importlib, 'import_module', failing)
+    host = Flask(__name__)
+    assert register_plugins(host) == []
+    assert host.test_client().get(B + '/config').status_code == 404
 
 
-@pytest.fixture
-def auth():
-    value = base64.b64encode(
-        f'{app.ADMIN_USERNAME}:{app.ADMIN_PASSWORD}'.encode()
-    ).decode()
-    return {'Authorization': f'Basic {value}'}
+def test_app_requires_admin_for_the_exam_planner():
+    client = app.app.test_client()
+    assert client.get(B + '/config').status_code == 401
+    assert client.get(B + '/config', headers=AUTH).status_code == 200
 
 
-def test_public_plugins_lists_example_disabled_by_default(client):
-    res = client.get('/api/plugins')
-    assert res.status_code == 200
-    plugins = res.get_json()['plugins']
-    example = next((p for p in plugins if p['id'] == 'example_announcements'), None)
-    assert example is not None
-    assert example['enabled'] is False
-    assert example['name'] == 'Campus Announcements'
-    assert 'has_backend' not in example
+def test_app_plans_a_session_in_its_own_database(monkeypatch):
+    services = app.app.extensions['timetable_services']
+    monkeypatch.setitem(services, 'room_availability', samples.simulated_availability)
+    monkeypatch.setitem(services, 'room_inventory', samples.inventory)
+    client = app.app.test_client()
+    assert client.post(B + '/sessions', json={}, headers=AUTH).status_code == 400   # no CSRF token
+    token = client.get(B + '/session', headers=AUTH).get_json()['csrf_token']
+    headers = {**AUTH, 'X-CSRF-Token': token, 'X-Faculty': 'AC'}
+    rooms = client.post(B + '/rooms/sync', json={}, headers=headers).get_json()['rooms']
+    for email, *_, capacity, faculties in samples.ROOMS:
+        room = next(r for r in rooms if r['email'] == email)
+        client.post(f'{B}/rooms/{room["id"]}', json={'capacity': capacity, 'faculties': list(faculties)},
+                    headers=headers)
+    sid = client.post(B + '/sessions', json={'date_from': '2027-01-25', 'date_to': '2027-01-29'},
+                      headers=headers).get_json()['session']['id']
+    files = [{'filename': 'ac-cti-an2.csv', 'content': samples.read_sample('ac-cti-an2.csv')}]
+    assert client.post(f'{B}/sessions/{sid}/import', json={'files': files}, headers=headers).status_code == 200
+    response = client.post(f'{B}/sessions/{sid}/run', json={}, headers=headers)
+    assert response.status_code == 200
+    assert response.get_json()['run']['stats']['scheduled'] == 7
 
 
-def test_admin_plugin_endpoints_require_auth(client):
-    assert client.get('/admin/api/plugins').status_code == 401
-    assert client.post('/admin/api/plugins/example_announcements/toggle').status_code == 401
-    assert client.put('/admin/api/plugins/example_announcements/settings', json={}).status_code == 401
+def test_room_inventory_comes_from_the_calendars_table():
+    app.init_db()
+    app.add_calendar_url('https://outlook.office365.com/owa/calendar/x/calendar.ics', 'UTCN - Sala 9')
+    with app.get_db_connection() as conn:
+        conn.execute("UPDATE calendars SET email_address = 'room9@campus.utcluj.ro' WHERE name = 'UTCN - Sala 9'")
+    [item] = [i for i in app._room_inventory_for_plugins() if i['email'] == 'room9@campus.utcluj.ro']
+    assert item['url'].endswith('/calendar.ics') and item['name'] == 'UTCN - Sala 9'
 
 
-def test_admin_toggle_requires_csrf_in_browser_session(client):
-    client.get('/admin/login')
-    with client.session_transaction() as session:
-        login_token = session['_admin_csrf']
-    res = client.post(
-        '/admin/login',
-        data={
-            'username': app.ADMIN_USERNAME,
-            'password': app.ADMIN_PASSWORD,
-            'csrf_token': login_token,
-        },
-    )
-    assert res.status_code == 302
-    with client.session_transaction() as session:
-        token = session['_admin_csrf']
-
-    assert (
-        client.post(
-            '/admin/api/plugins/example_announcements/toggle',
-            json={'enabled': True},
-        ).status_code
-        == 400
-    )
-    ok = client.post(
-        '/admin/api/plugins/example_announcements/toggle',
-        json={'enabled': True},
-        headers={'X-CSRF-Token': token},
-    )
-    assert ok.status_code == 200
-    assert ok.get_json()['plugin']['enabled'] is True
-
-
-def test_plugin_route_gating_and_persistence(client, auth):
-    # Disabled by default -> 404
-    assert client.get('/api/plugins/example_announcements/ping').status_code == 404
-
-    # Toggle ON
-    on_res = client.post(
-        '/admin/api/plugins/example_announcements/toggle',
-        json={'enabled': True},
-        headers=auth,
-    )
-    assert on_res.status_code == 200
-    assert on_res.get_json()['plugin']['enabled'] is True
-
-    # Now accessible
-    ping_res = client.get('/api/plugins/example_announcements/ping')
-    assert ping_res.status_code == 200
-    assert ping_res.get_json()['ok'] is True
-
-    # Persisted in /api/plugins
-    pub_res = client.get('/api/plugins')
-    example = next(
-        p for p in pub_res.get_json()['plugins'] if p['id'] == 'example_announcements'
-    )
-    assert example['enabled'] is True
-
-    # Toggle OFF
-    off_res = client.post(
-        '/admin/api/plugins/example_announcements/toggle',
-        json={'enabled': False},
-        headers=auth,
-    )
-    assert off_res.status_code == 200
-    assert off_res.get_json()['plugin']['enabled'] is False
-    assert client.get('/api/plugins/example_announcements/ping').status_code == 404
-
-
-def test_plugin_settings_and_error_cases(client, auth):
-    assert (
-        client.post('/admin/api/plugins/does_not_exist/toggle', headers=auth).status_code
-        == 404
-    )
-    assert (
-        client.post(
-            '/admin/api/plugins/example_announcements/toggle',
-            json={'enabled': 'yes'},
-            headers=auth,
-        ).status_code
-        == 400
-    )
-    assert (
-        client.put(
-            '/admin/api/plugins/example_announcements/settings',
-            json=['not', 'a', 'dict'],
-            headers=auth,
-        ).status_code
-        == 400
-    )
-    res = client.put(
-        '/admin/api/plugins/example_announcements/settings',
-        json={'banner_text': 'Welcome'},
-        headers=auth,
-    )
-    assert res.status_code == 200
-    assert res.get_json()['plugin']['settings'] == {'banner_text': 'Welcome'}
+def test_availability_for_plugins_fails_closed(monkeypatch):
+    monkeypatch.setattr(app, 'ensure_schedule', lambda start, end: (None, None))
+    with pytest.raises(RuntimeError):
+        app._availability_for_plugins(date(2027, 1, 25), date(2027, 1, 29))

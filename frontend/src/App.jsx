@@ -5,12 +5,19 @@ import logoLight from './assets/utcn-logo-light.svg'
 import Schedule from './Schedule'
 import Departures from './Departures'
 import TvBoard from './TvBoard'
-import {
-  PluginProvider,
-  PluginNavTabs,
-  PluginActiveTab,
-  PluginSlot
-} from './plugins/PluginContext'
+import { plugins } from './plugins'
+import PluginBoundary from './plugins/PluginBoundary'
+
+// ?tab=<id> opens a tab directly (schedule, departures or a plugin id).
+function readTabParam() {
+  try {
+    const tab = new URLSearchParams(window.location.search).get('tab')
+    const known = ['schedule', 'departures', ...plugins.map((p) => p.id)]
+    return known.includes(tab) ? tab : 'schedule'
+  } catch (e) {
+    return 'schedule'
+  }
+}
 
 function readTvParam() {
   try {
@@ -51,7 +58,7 @@ const HeaderClock = React.memo(function HeaderClock() {
 })
 
 export default function App() {
-  const [tab, setTab] = useState('schedule')
+  const [tab, setTab] = useState(readTabParam)
   const [tvMode, setTvMode] = useState(readTvParam)
   const [theme, setTheme] = useState(() => {
     try {
@@ -156,10 +163,9 @@ export default function App() {
   }
 
   return (
-    <PluginProvider>
-      <div
-        className={'app ' + (tab === 'schedule' ? 'timetable-app' : 'live-app')}
-      >
+    <div
+      className={'app ' + (tab === 'schedule' ? 'timetable-app' : 'live-app')}
+    >
       <a href="#main-content" className="skip-link">
         Skip to timetable
       </a>
@@ -200,7 +206,16 @@ export default function App() {
             >
               <Icon name="clock" size={16} /> Live
             </button>
-            <PluginNavTabs activeTab={tab} onSelectTab={setTab} />
+            {plugins.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => setTab(p.id)}
+                className={'nav-btn ' + (tab === p.id ? 'active' : '')}
+                aria-pressed={tab === p.id}
+              >
+                <Icon name={p.icon} size={16} /> {p.label}
+              </button>
+            ))}
             <button
               onClick={enterTv}
               className="nav-btn"
@@ -218,20 +233,24 @@ export default function App() {
             >
               <Icon name="moon" size={17} />
             </button>
-            <PluginSlot name="header-actions" />
           </nav>
           <HeaderClock />
         </div>
       </header>
 
       <main className="main" id="main-content">
-        <PluginSlot name="main-top" />
         <div className="schedule-container" hidden={tab !== 'schedule'}>
           <Schedule />
         </div>
         {tab === 'departures' && <Departures />}
-        <PluginActiveTab activeTab={tab} onFallback={setTab} />
-        <PluginSlot name="main-bottom" />
+        {plugins.map(
+          (p) =>
+            tab === p.id && (
+              <PluginBoundary key={p.id}>
+                <p.Component />
+              </PluginBoundary>
+            )
+        )}
       </main>
 
       <footer className="footer">
@@ -247,9 +266,7 @@ export default function App() {
             User Guide
           </a>
         </p>
-        <PluginSlot name="footer" />
       </footer>
     </div>
-    </PluginProvider>
   )
 }

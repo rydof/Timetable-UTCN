@@ -1,0 +1,9 @@
+cod,disciplina,profesor,data,serie,grupe,studenti,durata,spatiere,specializare,an
+AC2-ALG,Algoritmi,A. Popescu,2027-01-25,CTI2-A,,78,180,0,CTI,2
+AC2-POO-A,Programare orientata pe obiecte,M. Ionescu,2027-01-26,CTI2-A,30221;30222,52,90,0,CTI,2
+AC2-POO-B,Programare orientata pe obiecte,M. Ionescu,2027-01-26,CTI2-A,30223,26,90,0,CTI,2
+AC2-BD,Baze de date,V. Marin,2027-01-27,CTI2-A,,75,180,0,CTI,2
+AC2-SO,Sisteme de operare,G. Tudor,2027-01-28,CTI2-A,,40,120,1,CTI,2
+AC2-ED,Electronica digitala,R. Neagu,2027-01-29,CTI2-A,,140,180,0,CTI,2
+AC2-MS,Matematici speciale,C. Rusu,2027-01-25,CTI2-B,,80,180,0,CTI,2
+AC2-LFA,Limbaje formale,D. Muresan,2027-01-27,CTI2-B,,60,180,0,CTI,2

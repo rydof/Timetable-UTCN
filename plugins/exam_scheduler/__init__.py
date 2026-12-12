@@ -1,0 +1,554 @@
+"""Exam-session planner plugin: HTTP routes (mounted at /api/plugins/exam_scheduler).
+
+Every route needs an administrator session; POST routes also need the CSRF
+token from GET /session. The host provides, via
+``app.extensions['timetable_services']``:
+
+  is_admin(), csrf_valid(), csrf_token()
+  db()                          -> context manager yielding a sqlite3 connection
+  room_inventory()              -> [{email, url, name, room, building, enabled}]
+  room_availability(start, end) -> /availability-data.json payload (raises if unknown)
+  demo (optional)               -> True to offer the synthetic sample files
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+from contextlib import contextmanager
+
+from flask import Blueprint, Response, current_app, jsonify, request
+
+from . import planner, store
+from .importer import TEMPLATE, parse_files, parse_period
+from .model import norm
+
+blueprint = Blueprint('exam_scheduler', __name__)
+MAX_SESSION_DAYS = 62
+
+
+def _services():
+    return current_app.extensions.get('timetable_services', {})
+
+
+@contextmanager
+def _db():
+    with _services()['db']() as conn:
+        store.ensure_schema(conn)
+        yield conn
+
+
+def _body():
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else {}
+
+
+def _error(message, status=400, **extra):
+    return jsonify(error=message, **extra), status
+
+
+def current_faculty(conn):
+    """The faculty the secretary works for. The only place that decides it.
+
+    TODO(outlook-login): today the UI's selector sends it (X-Faculty); with
+    Microsoft 365 login it will come from the signed-in account
+    (exam_secretaries table), see design §14.
+    """
+    code = (request.headers.get('X-Faculty') or request.args.get('faculty') or '').strip()
+    return code if code and store.faculty_exists(conn, code) else None
+
+
+@blueprint.before_request
+def _require_coordinator():
+    """Fail closed: without host-provided checks nothing is allowed."""
+    services = _services()
+    is_admin = services.get('is_admin')
+    if not is_admin or not is_admin() or 'db' not in services:
+        return _error('Sign in as an administrator to plan exam sessions.', 401, login='/admin')
+    if request.method == 'POST':
+        csrf_valid = services.get('csrf_valid')
+        if request.headers.get('Sec-Fetch-Site') == 'cross-site' or not csrf_valid or not csrf_valid():
+            return _error('Invalid CSRF token. Reload the page.')
+    return None
+
+
+def _session_or_error(conn, session_id):
+    session = store.get_session(conn, session_id)
+    if session is None:
+        return None, _error('Session not found.', 404)
+    if session['faculty_code'] != current_faculty(conn):
+        return None, _error(f'This session belongs to faculty {session["faculty_code"]}.', 403)
+    return session, None
+
+
+def _sync_rooms(conn):
+    inventory = _services().get('room_inventory')
+    return store.sync_rooms(conn, inventory() if inventory else [])
+
+
+# ── Setup: session token, configuration, faculties, rooms ────────────────
+
+@blueprint.get('/session')
+def session_token():
+    return jsonify(csrf_token=_services()['csrf_token']())
+
+
+@blueprint.get('/config')
+def config():
+    with _db() as conn:
+        if not conn.execute('SELECT 1 FROM exam_rooms LIMIT 1').fetchone():
+            _sync_rooms(conn)
+        return jsonify(faculties=store.faculties(conn), slots=store.get_slots(conn),
+                       demo=bool(_services().get('demo')))
+
+
+@blueprint.post('/faculties')
+def add_faculty():
+    body = _body()
+    code, name = str(body.get('code') or '').strip().upper(), str(body.get('name') or '').strip()
+    if not code.isalnum() or len(code) > 12 or not name:
+        return _error('Give a short code (letters/digits) and a name.')
+    with _db() as conn:
+        if store.faculty_exists(conn, code):
+            return _error(f'{code} already exists.', 409)
+        store.add_faculty(conn, code, name)
+        return jsonify(faculties=store.faculties(conn))
+
+
+@blueprint.post('/faculties/<code>/delete')
+def delete_faculty(code):
+    with _db() as conn:
+        try:
+            store.delete_faculty(conn, code)
+        except KeyError:
+            return _error('Faculty not found.', 404)
+        except ValueError as exc:
+            return _error(str(exc), 409)
+        return jsonify(faculties=store.faculties(conn))
+
+
+def _rooms_payload(conn, **extra):
+    return jsonify(rooms=store.rooms(conn), **extra)
+
+
+@blueprint.get('/rooms')
+def rooms():
+    with _db() as conn:
+        return _rooms_payload(conn, faculties=store.faculties(conn), slots=store.get_slots(conn))
+
+
+@blueprint.post('/rooms/sync')
+def sync_rooms():
+    with _db() as conn:
+        total = _sync_rooms(conn)
+        return _rooms_payload(conn, total=total)
+
+
+@blueprint.post('/rooms/<int:room_id>')
+def update_room(room_id):
+    body = _body()
+    capacity = ...
+    if 'capacity' in body:
+        raw = body['capacity']
+        capacity = None if raw in (None, '') else raw
+        if capacity is not None and (not isinstance(capacity, int) or isinstance(capacity, bool)
+                                     or not 0 < capacity <= 2000):
+            return _error('Capacity must be a whole number between 1 and 2000, or empty.')
+    codes = body.get('faculties')
+    blocked = body.get('blocked')
+    if blocked is not None and not isinstance(blocked, bool):
+        return _error('"blocked" must be true or false.')
+    with _db() as conn:
+        if codes is not None:
+            if not isinstance(codes, list) or not all(store.faculty_exists(conn, c) for c in codes):
+                return _error('Unknown faculty.')
+        try:
+            store.update_room(conn, room_id, capacity, codes, blocked)
+        except KeyError:
+            return _error('Room not found.', 404)
+        room = next(r for r in store.rooms(conn) if r['id'] == room_id)
+        return jsonify(room=room)
+
+
+@blueprint.post('/rooms/<int:room_id>/faculty')
+def room_faculty(room_id):
+    """Add the room to the current faculty's list ({on: true}) or take it out.
+
+    Only that one link changes, so two secretaries never undo each other.
+    A room the faculty has confirmed exams in (from today on) cannot leave
+    the list; one fixed on exams needs {force: true} and is unfixed there.
+    """
+    body = _body()
+    on = body.get('on')
+    if not isinstance(on, bool):
+        return _error('"on" must be true or false.')
+    with _db() as conn:
+        faculty = current_faculty(conn)
+        if not faculty:
+            return _error('Choose your faculty first.', 400)
+        if not store.room_exists(conn, room_id):
+            return _error('Room not found.', 404)
+        if not on:
+            room = store.rooms(conn, ids=[room_id])[0]
+            booked = room['booked'].get(faculty, 0)
+            if booked:
+                exams = f'{booked} confirmed exam' + ('s' if booked != 1 else '')
+                return _error(f'{faculty} has {exams} in this room. Retract them on the '
+                              'Plan screen first, then remove the room.', 409, booked=booked)
+            pinned = store.room_pins(conn, faculty, room_id)
+            if pinned and not body.get('force'):
+                return jsonify(needs_confirmation=True, pinned=[s for _, s in pinned]), 409
+        store.set_room_faculty(conn, room_id, faculty, on)
+        return jsonify(room=store.rooms(conn, ids=[room_id])[0])
+
+
+# ── Sessions ─────────────────────────────────────────────────────────────
+
+@blueprint.get('/sessions')
+def list_sessions():
+    with _db() as conn:
+        faculty = current_faculty(conn)
+        if not faculty:
+            return _error('Choose your faculty first.', 400)
+        return jsonify(sessions=store.sessions(conn, faculty))
+
+
+@blueprint.post('/sessions')
+def create_session():
+    body = _body()
+    start, end = parse_period(body.get('date_from')), parse_period(body.get('date_to'))
+    if not start or not end or end < start:
+        return _error('Choose the first and last day of the session.')
+    if (end - start).days + 1 > MAX_SESSION_DAYS:
+        return _error(f'A session may last at most {MAX_SESSION_DAYS} days.')
+    with _db() as conn:
+        faculty = current_faculty(conn)
+        if not faculty:
+            return _error('Choose your faculty first.', 400)
+        session_id = store.create_session(conn, faculty, start.isoformat(), end.isoformat(), body.get('name'))
+        return jsonify(session=store.get_session(conn, session_id))
+
+
+@blueprint.post('/sessions/<int:session_id>/rename')
+def rename_session(session_id):
+    """Give the session a name ("Sesiune de iarna AC"); empty shows the period."""
+    name = _body().get('name')
+    if name is not None and not isinstance(name, str):
+        return _error('The name must be text.')
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        store.rename_session(conn, session_id, name)
+        return jsonify(session=_session_info(store.get_session(conn, session_id)))
+
+
+@blueprint.post('/sessions/<int:session_id>/delete')
+def delete_session(session_id):
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        store.delete_session(conn, session_id)
+        return jsonify(sessions=store.sessions(conn, session['faculty_code']))
+
+
+def short_room_name(room):
+    """'UTCN - Baritiu - Sala 40' -> 'Sala 40' (the building has its own column)."""
+    return (room.get('name') or '').rsplit(' - ', 1)[-1].strip()
+
+
+def _taken(conn, session, exam_ids):
+    """Rooms confirmed by other exams (another faculty or another session) in
+    the session's period: they cannot be fixed at that day and interval."""
+    return [{'date': b['date'], 'slot': b['slot'], 'room_id': b['room_id'],
+             'faculty_code': b['faculty_code'], 'subject': b['subject']}
+            for b in store.bookings_in(conn, session['date_from'], session['date_to'])
+            if b['exam_id'] not in exam_ids]
+
+
+def _pin_conflict(conn, session, exam, slot, room_id):
+    """Why the room cannot be fixed (confirmed by someone else), or None."""
+    if room_id is None:
+        return None
+    ids = {e['id'] for e in store.exams(conn, session['id'])}
+    taken = [t for t in _taken(conn, session, ids) if t['room_id'] == room_id and t['date'] == exam['date']]
+    slots = store.get_slots(conn)
+    if slot is not None:
+        hit = next((t for t in taken if t['slot'] == slot), None)
+        if hit:
+            return (f'The room is confirmed by {hit["faculty_code"]} ({hit["subject"]}) at {hit["slot"]} '
+                    f'on {exam["date"]}. Choose another room or interval.')
+    elif slots and {t['slot'] for t in taken} >= set(slots):
+        return f'The room is confirmed by other exams in every interval on {exam["date"]}.'
+    return None
+
+
+def _session_info(session):
+    return {k: session[k] for k in ('id', 'faculty_code', 'name', 'date_from', 'date_to', 'created_at')}
+
+
+def _detail(conn, session):
+    exams = store.exams(conn, session['id'])
+    pins = store.pins(conn, session['id'])
+    assigned = store.assignments(conn, session['id'])
+    booked = {b['exam_id']: b for b in store.bookings_in(conn, session['date_from'], session['date_to'])}
+    favorites = store.favorites(conn, session['faculty_code'])
+    last_run = json.loads(session['last_run']) if session.get('last_run') else None
+    changes = (last_run or {}).get('changes') or {}
+    for exam in exams:
+        pin = pins.get(exam['id'])
+        exam['pin'] = {'slot': pin[0], 'room_id': pin[1]} if pin else None
+        slot_room = assigned.get(exam['id'])
+        exam['assignment'] = {'slot': slot_room[0], 'room_id': slot_room[1]} if slot_room else None
+        booking = booked.get(exam['id'])
+        exam['confirmed'] = ({'slot': booking['slot'], 'room_id': booking['room_id'],
+                              'at': booking['confirmed_at']} if booking else None)
+        exam['favorites'] = sorted(favorites.get((norm(exam['subject']), norm(exam['professor'])), ()))
+        exam['change'] = changes.get(str(exam['id']))
+    # The faculty's rooms, plus any room the session still uses that left the
+    # list (confirmed, planned or fixed there, or a favourite): it keeps its name on screen.
+    rooms = [{**r, 'in_list': True} for r in store.rooms(conn, session['faculty_code'])]
+    listed = {r['id'] for r in rooms}
+    used = {place['room_id'] for e in exams for place in (e['pin'], e['assignment'], e['confirmed'])
+            if place and place['room_id']} | {i for e in exams for i in e['favorites']}
+    rooms += [{**r, 'in_list': False} for r in store.rooms(conn, ids=used - listed)]
+    return {
+        'session': _session_info(session),
+        'exams': exams, 'rooms': rooms,
+        'taken': _taken(conn, session, {e['id'] for e in exams}),
+        'slots': store.get_slots(conn), 'last_run': last_run,
+    }
+
+
+@blueprint.get('/sessions/<int:session_id>')
+def session_detail(session_id):
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        return error or jsonify(_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/import')
+def import_files(session_id):
+    body = _body()
+    files = body.get('files')
+    if not isinstance(files, list) or not files or not all(isinstance(f, dict) for f in files):
+        return _error('Choose at least one file.')
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        existing = [(e['key'], e['source_file']) for e in store.exams(conn, session_id)]
+        rows_by_file, errors = parse_files(
+            files, parse_period(session['date_from']),
+            parse_period(session['date_to']), existing)
+        if errors:
+            return jsonify(errors=errors, imported=sorted(rows_by_file)), 400
+        plan = store.import_plan(conn, session_id, rows_by_file)
+        protected = ([r for r in plan['removed'] if r['pinned'] or r['confirmed']]
+                     + [m for m in plan['moved'] if m['confirmed']])
+        if protected and not body.get('confirm_removals'):
+            return jsonify(needs_confirmation=True, removed=protected, plan=plan), 409
+        result = store.apply_import(conn, session_id, rows_by_file)
+        return jsonify(added=result['added'], updated=result['updated'],
+                       removed=len(result['removed']), detail=_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/pin')
+def pin_exam(session_id, exam_id):
+    body = _body()
+    slot = body.get('slot') or None
+    room_id = body.get('room_id') or None
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        exam = next((e for e in store.exams(conn, session_id) if e['id'] == exam_id), None)
+        if exam is None:
+            return _error('Exam not found.', 404)
+        if slot is not None and slot not in store.get_slots(conn):
+            return _error('Unknown interval.')
+        if room_id is not None and room_id not in {r['id'] for r in store.rooms(conn, session['faculty_code'])}:
+            return _error("The room is not in the faculty's list.")
+        conflict = _pin_conflict(conn, session, exam, slot, room_id)
+        if conflict:
+            return _error(conflict, 409)
+        store.set_pin(conn, exam_id, slot, room_id)
+        return jsonify(_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/favorite')
+def favorite(session_id, exam_id):
+    body = _body()
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        exam = next((e for e in store.exams(conn, session_id) if e['id'] == exam_id), None)
+        room_id, on = body.get('room_id'), bool(body.get('on', True))
+        # Any room of the faculty may be a favourite, even a blocked or too
+        # small one (the planner skips it while it cannot hold the exam); one
+        # that left the faculty's list can still be unticked.
+        if exam is None or (on and room_id not in {r['id'] for r in store.rooms(conn, session['faculty_code'])}):
+            return _error('Unknown exam or room.', 404)
+        store.set_favorite(conn, session['faculty_code'], exam['subject'], exam['professor'], room_id, on)
+        return jsonify(_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/run')
+def run(session_id):
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        services = _services()
+        provider, inventory = services.get('room_availability'), services.get('room_inventory')
+        try:
+            if provider is None or inventory is None:
+                raise RuntimeError('No timetable is connected.')
+            payload = provider(parse_period(session['date_from']), parse_period(session['date_to']))
+            rooms_inventory = inventory()
+        except Exception as exc:
+            current_app.logger.warning('Exam planner: availability unknown: %s', exc)
+            return _error('Room occupancy cannot be verified right now (a timetable import may be '
+                          'running). Nothing was changed; try again in a few minutes.', 503)
+        try:
+            summary = planner.run(conn, session, rooms_inventory, payload)
+        except RuntimeError as exc:
+            return _error(str(exc), 500)
+        detail = _detail(conn, store.get_session(conn, session_id))
+        if summary['status'] == 'pinned_invalid':
+            return jsonify(run=summary, detail=detail), 409
+        return jsonify(run=summary, detail=detail)
+
+
+@blueprint.post('/sessions/<int:session_id>/confirm')
+def confirm(session_id):
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        result = store.confirm(conn, session)
+        conn.commit()
+        return jsonify(**result, detail=_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/retract')
+def retract(session_id):
+    exam_ids = _body().get('exam_ids')
+    if exam_ids is not None and (not isinstance(exam_ids, list)
+                                 or not all(isinstance(i, int) for i in exam_ids)):
+        return _error('exam_ids must be a list of exam ids.')
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        count = store.retract(conn, session, exam_ids)
+        return jsonify(retracted=count, detail=_detail(conn, session))
+
+
+@blueprint.get('/sessions/<int:session_id>/export.csv')
+def export(session_id):
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        detail = _detail(conn, session)
+    rooms = {r['id']: r for r in detail['rooms']}
+    reasons = {u['exam_id']: u['reason'] for u in (detail['last_run'] or {}).get('unscheduled', [])}
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['data', 'interval', 'sala', 'cladire', 'disciplina', 'profesor', 'serie', 'grupe',
+                     'studenti', 'spatiere', 'status', 'motiv'])
+    for exam in sorted(detail['exams'], key=lambda e: (e['date'], (e['assignment'] or {}).get('slot') or '~')):
+        place = exam['confirmed'] or exam['assignment']
+        room = rooms.get(place['room_id'], {}) if place else {}
+        status = 'confirmed' if exam['confirmed'] else 'planned' if place else 'unscheduled'
+        writer.writerow([exam['date'], place['slot'] if place else '', short_room_name(room) if room else '',
+                         room.get('building') or '', exam['subject'], exam['professor'],
+                         exam.get('series') or '', ';'.join(exam['groups']) or 'toata seria', exam['students'], exam['spacing'], status,
+                         reasons.get(exam['id'], '')])
+    name = f'exams-{session["faculty_code"]}-{session["date_from"]}.csv'
+    return Response('﻿' + out.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+
+# ── All exams of every faculty, by faculty and series (read only) ────────
+
+STATUS_TEXT = {'confirmed': 'confirmed', 'planned': 'draft (not reserved)',
+               'unscheduled': 'not scheduled', 'not_planned': 'not planned yet'}
+
+
+def _overview_args():
+    """(date_from, date_to, faculty) from the query; bad dates are ignored."""
+    start = parse_period(request.args.get('from')) if request.args.get('from') else None
+    end = parse_period(request.args.get('to')) if request.args.get('to') else None
+    code = (request.args.get('only') or '').strip() or None
+    return (start.isoformat() if start else None, end.isoformat() if end else None, code)
+
+
+def _overview_exams(conn):
+    """The overview narrowed by every filter of the query (as on screen)."""
+    start, end, code = _overview_args()
+    status = request.args.get('status') or None
+    return store.filter_overview(store.overview(conn, start, end, code),
+                                 series=(request.args.get('series') or '').strip() or None,
+                                 specialization=(request.args.get('spec') or '').strip() or None,
+                                 status=status if status in store.OVERVIEW_STATUSES else None,
+                                 query=request.args.get('q'))
+
+
+@blueprint.get('/overview')
+def overview():
+    """Every faculty's exams; open to every secretary (no faculty needed)."""
+    with _db() as conn:
+        return jsonify(exams=_overview_exams(conn), faculties=store.faculties(conn),
+                       sessions=store.all_sessions(conn), slots=store.get_slots(conn))
+
+
+@blueprint.get('/overview.csv')
+def overview_csv():
+    start, _, code = _overview_args()
+    with _db() as conn:
+        exams = _overview_exams(conn)
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['facultate', 'serie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
+                     'disciplina', 'profesor', 'grupe', 'studenti', 'status', 'motiv'])
+    for exam in exams:
+        writer.writerow([exam['faculty_code'], exam['series'], exam['specialization'] or '', exam['year'] or '',
+                         exam['date'], exam['slot'] or '',
+                         short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
+                         exam['building'] or '', exam['subject'], exam['professor'],
+                         ';'.join(exam['groups']) or 'toata seria', exam['students'],
+                         STATUS_TEXT[exam['status']], exam['reason'] or ''])
+    name = 'all-exams' + (f'-{code}' if code else '') + (f'-{start}' if start else '') + '.csv'
+    return Response('﻿' + out.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"'})
+
+
+@blueprint.get('/template.csv')
+def template():
+    return Response('﻿' + TEMPLATE, mimetype='text/csv',
+                    headers={'Content-Disposition': 'attachment; filename="exams-template.csv"'})
+
+
+# ── Demo only: synthetic files ───────────────────────────────────────────
+
+@blueprint.get('/samples')
+def list_samples():
+    if not _services().get('demo'):
+        return _error('Not available.', 404)
+    from .samples import SAMPLE_FILES
+    return jsonify([{'faculty': f, 'filename': n} for f, n in SAMPLE_FILES])
+
+
+@blueprint.get('/samples/<path:filename>')
+def get_sample(filename):
+    if not _services().get('demo'):
+        return _error('Not available.', 404)
+    from .samples import read_sample
+    try:
+        return jsonify(filename=filename, content=read_sample(filename))
+    except KeyError:
+        return _error('Unknown sample.', 404)

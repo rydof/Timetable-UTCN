@@ -4130,8 +4130,51 @@ def departures_json():
     })
 
 
-from plugins import init_plugins
-init_plugins(app, get_db_connection, require_admin)
+def _availability_for_plugins(start: date, end: date) -> dict:
+    """The /availability-data.json payload for ``start``..``end``, for plugins.
+
+    Same data and the same fail-closed rules as the public route: raises while
+    a full import is running or when the schedule cannot be read. The query is
+    replayed in its own request context because events_json() reads it there.
+    """
+    with file_lock(pathlib.Path('playwright_captures/.full_extraction.lock'), blocking=False) as available:
+        if not available:
+            raise RuntimeError('Import in progress; availability is not yet verified.')
+        path, _ = ensure_schedule(start, end)
+        schedule = _read_json_cached(str(path)) if path else None
+        if not isinstance(schedule, dict):
+            raise RuntimeError('No complete schedule available.')
+        with app.test_request_context('/availability-data.json', query_string={
+                'from': start.isoformat(), 'to': end.isoformat()}):
+            events = events_json(schedule_snapshot=schedule, for_availability=True).get_json()
+            calendars = calendars_json().get_json()
+    return {'events': events, 'calendars': calendars}
+
+
+def _plugin_db():
+    init_db()
+    return get_db_connection()
+
+
+def _room_inventory_for_plugins():
+    """Room calendars: e-mail (room identity) and URL (timetable source)."""
+    init_db()
+    return [{'email': c.get('email_address'), 'url': c.get('url'), 'name': c.get('name'),
+             'room': c.get('room'), 'building': c.get('building'), 'enabled': c.get('enabled')}
+            for c in list_calendar_urls()]
+
+
+# Optional features live in plugins/; see plugins/__init__.py. Plugins get
+# only these services and never import this module.
+from plugins import register_plugins
+register_plugins(app, services={
+    'is_admin': check_admin_auth,
+    'csrf_valid': _valid_csrf,
+    'csrf_token': csrf_token,
+    'db': _plugin_db,
+    'room_inventory': _room_inventory_for_plugins,
+    'room_availability': _availability_for_plugins,
+})
 
 
 if __name__ == "__main__":

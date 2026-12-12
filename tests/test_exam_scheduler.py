@@ -1,0 +1,847 @@
+"""Exam-session planner (design 2026-12-12): parser, rules, objective,
+reasons, pins, shared register, scenarios (a)-(g) and routes.
+
+``check_plan`` re-checks the hard rules from the raw fixture, independently
+of the solver's own candidate filter.
+"""
+import sqlite3
+import threading
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from flask import Flask
+
+from plugins import register_plugins
+from plugins.exam_scheduler import samples, store
+from plugins.exam_scheduler.availability import blocked_slots, source_key
+from plugins.exam_scheduler.importer import parse_file, parse_files
+from plugins.exam_scheduler.model import Exam, Problem, Room
+from plugins.exam_scheduler.planner import exam_units
+from plugins.exam_scheduler.solver import compare, solve
+
+DAY = date(2027, 1, 25)
+SLOTS = ['08:00-11:00', '11:00-14:00', '14:00-17:00', '17:00-20:00']
+TIMETABLE = ('timetable', 'booked in the Timetable (Lecture)', 'the Timetable')
+
+
+def exam(id, subject=None, professor=None, groups=None, students=20, spacing=0, day=DAY, duration=180):
+    return Exam(id, f'k{id}', subject or f'Subject {id}', professor or f'Prof {id}',
+                tuple(groups or (f'G{id}',)), students, day, duration, spacing)
+
+
+def rooms(*capacities):
+    return [Room(i + 1, f'R{i + 1}', capacity) for i, capacity in enumerate(capacities)]
+
+
+def problem(exams, room_list, slots=None, **extra):
+    return Problem(exams=exams, rooms=room_list, slots=slots or list(SLOTS), **extra)
+
+
+def check_plan(p, result):
+    """The hard rules of design §6, checked from the fixture."""
+    by_id = {e.id: e for e in p.exams}
+    room_by_id = {r.id: r for r in p.rooms}
+    seen = {}
+    for pl in result.placements:
+        e, r = by_id[pl.exam_id], room_by_id[pl.room_id]
+        assert r.capacity is not None and r.capacity >= e.students * (e.spacing + 1), pl   # rules 4, 6
+        assert pl.slot in p.slots, pl
+        assert (pl.room_id, e.day, pl.slot) not in p.blocked, pl                    # rule 7
+        assert (e.professor_key, e.day, pl.slot) not in p.professor_busy, pl
+        fixed = p.locked.get(e.id) or p.pins.get(e.id)
+        if fixed:                                                                    # rule 8
+            assert fixed[0] in (None, pl.slot) and fixed[1] in (None, pl.room_id), pl
+        for other_pl in seen.get((e.day, pl.slot), []):
+            other = by_id[other_pl.exam_id]
+            assert other_pl.room_id != pl.room_id, (pl, other_pl)                    # rule 1
+            assert not set(other.groups) & set(e.groups), (pl, other_pl)             # rule 2
+            assert other.professor_key != e.professor_key or other.subject_key == e.subject_key  # rule 3
+        seen.setdefault((e.day, pl.slot), []).append(pl)
+
+
+def placed(result):
+    return {p.exam_id: (p.slot, p.room_id) for p in result.placements}
+
+
+# ── Scenarios (design §11) ───────────────────────────────────────────────
+
+def test_a_75_students_get_the_80_seat_room_when_both_share_one_interval():
+    p = problem([exam(1, students=60), exam(2, students=75)], rooms(60, 80), slots=['08:00-11:00'])
+    result = solve(p)
+    assert placed(result) == {1: ('08:00-11:00', 1), 2: ('08:00-11:00', 2)}
+    check_plan(p, result)
+
+
+def test_b_exam_larger_than_every_room_is_unscheduled_with_reason():
+    p = problem([exam(1, students=180), exam(2)], rooms(60, 120))
+    result = solve(p)
+    assert set(placed(result)) == {2}
+    [reason] = result.unscheduled
+    assert reason['code'] == 'capacity' and '180 seats' in reason['reason'] and 'R2 with 120' in reason['reason']
+
+
+def test_c_closing_a_room_moves_only_its_exam_and_keeps_the_pin():
+    p = problem([exam(1), exam(2), exam(3)], rooms(30, 30, 30), slots=['08:00-11:00'])
+    first = solve(p)
+    before = placed(first)
+    pinned_exam = 1
+    moved_exam = next(e for e in (2, 3))
+    closed_room = before[moved_exam][1]
+    p.pins = {pinned_exam: before[pinned_exam]}
+    p.previous = before
+    p.rooms = [r for r in p.rooms if r.id != closed_room] + rooms(30, 30, 30, 30)[3:]
+    second = solve(p)
+    after = placed(second)
+    assert after[pinned_exam] == before[pinned_exam]
+    assert after[moved_exam][1] != closed_room
+    changes = compare(second.placements, before, [1, 2, 3])
+    assert set(changes) == {moved_exam}
+    check_plan(p, second)
+
+
+def test_d_occupied_favourite_falls_back_to_another_room():
+    p = problem([exam(1)], rooms(30, 30), slots=['08:00-11:00'], favorites={1: {2}})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 2)}
+    p.blocked = {(2, DAY, '08:00-11:00'): TIMETABLE}
+    result = solve(p)
+    assert placed(result) == {1: ('08:00-11:00', 1)} and not result.unscheduled
+
+
+def test_e_one_free_seat_between_students_doubles_the_seats_needed():
+    p = problem([exam(1, students=40, spacing=1)], rooms(60, 80))
+    result = solve(p)
+    assert placed(result)[1][1] == 2
+    p = problem([exam(1, students=40, spacing=1)], rooms(60, 70))
+    result = solve(p)
+    assert not result.placements and '80 seats (40 students, 1 free seat between them)' in result.unscheduled[0]['reason']
+
+
+def test_f_halves_of_a_series_run_in_parallel_rooms():
+    halves = [exam(1, 'Algorithms', 'A. Pop', ('30221',), 30), exam(2, 'Algorithms', 'A. Pop', ('30222',), 30)]
+    p = problem(halves, rooms(30, 30), slots=['08:00-11:00'])
+    result = solve(p)
+    assert len(result.placements) == 2
+    check_plan(p, result)
+    other = [exam(1, 'Algorithms', 'A. Pop', ('30221',)), exam(2, 'Physics', 'A. Pop', ('30222',))]
+    result = solve(problem(other, rooms(30, 30), slots=['08:00-11:00']))
+    assert len(result.placements) == 1     # one subject per professor and interval
+
+
+def test_whole_series_exam_clashes_with_both_halves_but_halves_do_not_clash():
+    rows = [{'id': 1, 'series': 'CTI2-A', 'groups': []},
+            {'id': 2, 'series': 'CTI2-A', 'groups': ['30221', '30222']},
+            {'id': 3, 'series': 'cti2-a', 'groups': ['30223']},
+            {'id': 4, 'series': 'CTI2-A', 'groups': []},
+            {'id': 5, 'series': 'CTI2-B', 'groups': []}]
+    units = exam_units(rows)
+    assert units[1] == ('series CTI2-A', '30221', '30222', '30223')
+    assert units[2] == ('30221', '30222') and units[5] == ('series CTI2-B',)
+    clash = lambda a, b: bool(set(units[a]) & set(units[b]))
+    assert clash(1, 2) and clash(1, 3) and clash(1, 4)      # whole series vs halves / another whole
+    assert not clash(2, 3) and not clash(1, 5)              # two halves; two different series
+    exams = [exam(i, f'S{i}', f'P{i}', units[i], 20) for i in (1, 2, 3, 5)]
+    p = problem(exams, rooms(30, 30, 30), slots=['08:00-11:00', '11:00-14:00'])
+    result = solve(p)
+    check_plan(p, result)
+    assert len(result.placements) == 4
+    slot = {pl.exam_id: pl.slot for pl in result.placements}
+    assert slot[1] != slot[2] and slot[1] != slot[3]
+
+
+def test_empty_groups_mean_the_whole_series():
+    content = ('disciplina,profesor,data,serie,grupe,studenti\n'
+               'Algoritmi,A. Pop,2027-01-25,CTI2-A,,78\n'
+               'POO,M. Ion,2027-01-26,CTI2-A,30221|30222,52\n')
+    rows, errors = parse_file('cti.csv', content, *PERIOD)
+    assert not errors
+    assert rows[0]['groups'] == [] and rows[0]['series'] == 'CTI2-A'
+    assert rows[0]['key'] == 'auto:algoritmi|a. pop|series cti2-a'
+    assert rows[1]['groups'] == ['30221', '30222']
+    # Without "serie": specialization + year, else the file name.
+    rows, _ = parse_file('x.csv', 'disciplina,profesor,data,studenti,specializare,an\nA,B,2027-01-25,10,IS,3\n',
+                         *PERIOD)
+    assert rows[0]['series'] == 'IS 3' and rows[0]['groups'] == []
+    rows, _ = parse_file('ie-an1.csv', 'disciplina,profesor,data,studenti\nA,B,2027-01-25,10\n', *PERIOD)
+    assert rows[0]['series'] == 'ie-an1'
+
+
+def test_g_two_faculties_confirming_the_same_room_cannot_both_succeed(tmp_path):
+    path = tmp_path / 'register.db'
+    db = samples.sqlite_db(path)
+    with db() as conn:
+        samples.seed(conn)
+        sessions = []
+        for faculty in ('AC', 'IE'):
+            sid = store.create_session(conn, faculty, '2027-01-25', '2027-01-29')
+            conn.execute("""INSERT INTO exam_exams (session_id, key, subject, professor, groups_json, students,
+                            duration, spacing, date, source_file) VALUES (?, ?, ?, ?, '["G"]', 30, 180, 0,
+                            '2027-01-25', 'f.csv')""", (sid, f'k-{faculty}', f'Exam {faculty}', f'Prof {faculty}'))
+            exam_id = conn.execute('SELECT id FROM exam_exams WHERE session_id = ?', (sid,)).fetchone()['id']
+            conn.execute("INSERT INTO exam_assignments VALUES (?, '2027-01-25', '08:00-11:00', 1)", (exam_id,))
+            sessions.append(store.get_session(conn, sid))
+    results, barrier = {}, threading.Barrier(2)
+
+    def confirm(session):
+        conn = sqlite3.connect(str(path), timeout=10, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        barrier.wait()
+        results[session['faculty_code']] = store.confirm(conn, session)
+        conn.commit()
+        conn.close()
+
+    threads = [threading.Thread(target=confirm, args=(s,)) for s in sessions]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    booked = sorted(r['booked'] for r in results.values())
+    assert booked == [0, 1]
+    loser = next(r for r in results.values() if not r['booked'])
+    assert 'was confirmed meanwhile by' in loser['conflicts'][0]['message']
+
+
+# ── Rules ────────────────────────────────────────────────────────────────
+
+def test_room_group_and_professor_take_one_exam_per_interval():
+    exams = [exam(1, groups=('G',)), exam(2, groups=('G',)), exam(3, professor='P'), exam(4, professor='P'),
+             exam(5), exam(6)]
+    p = problem(exams, rooms(30), slots=['08:00-11:00', '11:00-14:00'])
+    result = solve(p)
+    check_plan(p, result)
+    assert len(result.placements) == 2      # one room, two intervals
+
+
+def test_timetable_bookings_and_other_faculties_block_rooms_and_professors():
+    p = problem([exam(1, professor='Ana Pop')], rooms(30), slots=['08:00-11:00', '11:00-14:00'],
+                blocked={(1, DAY, '08:00-11:00'): TIMETABLE},
+                professor_busy={('ana pop', DAY, '11:00-14:00'): 'Physics at faculty IE'})
+    result = solve(p)
+    assert not result.placements
+    assert result.unscheduled[0]['code'] in ('rooms_taken', 'professor_elsewhere', 'conflicts')
+    p.professor_busy = {}
+    assert placed(solve(p)) == {1: ('11:00-14:00', 1)}
+
+
+def test_duration_must_fit_the_interval_and_rooms_need_a_capacity():
+    p = problem([exam(1, duration=150)], rooms(None, 30), slots=['08:00-10:00', '10:00-13:00'])
+    assert placed(solve(p)) == {1: ('10:00-13:00', 2)}
+    result = solve(problem([exam(1)], rooms(None)))
+    assert result.unscheduled[0]['code'] == 'no_capacity'
+
+
+def test_partial_pins_fix_only_the_interval_or_only_the_room():
+    p = problem([exam(1)], rooms(30, 30), pins={1: ('14:00-17:00', None)})
+    assert placed(solve(p))[1][0] == '14:00-17:00'
+    p.pins = {1: (None, 2)}
+    assert placed(solve(p))[1][1] == 2
+
+
+# ── Objective order ──────────────────────────────────────────────────────
+
+def test_more_exams_beats_stability():
+    p = problem([exam(1, students=50), exam(2, students=75)], rooms(60, 80), slots=['08:00-11:00'],
+                previous={1: ('08:00-11:00', 2)})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 1), 2: ('08:00-11:00', 2)}
+
+
+def test_stability_beats_favourites_and_favourites_beat_best_fit():
+    p = problem([exam(1, students=20)], rooms(25, 90, 30), slots=['08:00-11:00'],
+                previous={1: ('08:00-11:00', 3)}, favorites={1: {2}})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 3)}        # stays where it was
+    p.previous = {}
+    assert placed(solve(p)) == {1: ('08:00-11:00', 2)}        # favourite, though larger
+    p.favorites = {}
+    assert placed(solve(p)) == {1: ('08:00-11:00', 1)}        # best fit
+
+
+# ── Reasons and invalid pins ─────────────────────────────────────────────
+
+def test_reason_names_the_group_with_an_exam_in_every_free_interval():
+    exams = [exam(1, groups=('30221',), students=30), exam(2, groups=('30221',), students=30)]
+    result = solve(problem(exams, rooms(30), slots=['08:00-11:00']))
+    assert 'Group 30221 has another exam in every free interval' in result.unscheduled[0]['reason']
+
+
+def test_unverified_occupancy_is_reported_and_never_used():
+    unverified = ('unverified', 'availability unverified (last timetable import failed)', 'unverified availability')
+    p = problem([exam(1)], rooms(30), blocked={(1, DAY, s): unverified for s in SLOTS})
+    result = solve(p)
+    assert result.unscheduled[0]['code'] == 'unverified'
+
+
+def test_invalid_pin_stops_the_run_and_names_the_reason():
+    p = problem([exam(1), exam(2)], rooms(30, 30), pins={1: ('08:00-11:00', 1)},
+                blocked={(1, DAY, '08:00-11:00'): TIMETABLE})
+    result = solve(p)
+    assert result.status == 'pinned_invalid' and not result.placements
+    [item] = result.invalid
+    assert item['exam_id'] == 1 and item['kind'] == 'pin' and 'Timetable' in item['reasons'][0]
+
+
+def test_confirmed_exam_is_locked_and_reported_as_confirmed_when_invalid():
+    p = problem([exam(1)], rooms(30, 30), locked={1: ('11:00-14:00', 2)})
+    assert placed(solve(p)) == {1: ('11:00-14:00', 2)}
+    p.rooms = rooms(30)
+    result = solve(p)
+    assert result.invalid[0]['kind'] == 'confirmed'
+
+
+def test_fixed_exams_that_clash_are_both_reported():
+    p = problem([exam(1, groups=('G',)), exam(2, groups=('G',))], rooms(30, 30),
+                pins={1: ('08:00-11:00', 1), 2: ('08:00-11:00', 2)})
+    result = solve(p)
+    assert {i['exam_id'] for i in result.invalid} == {1, 2}
+
+
+# ── Availability from the timetable ──────────────────────────────────────
+
+def availability_case(**freshness):
+    email = 'r@x'
+    url = 'https://outlook.office365.com/owa/calendar/r@x/c.ics'
+    info = {'status': 'success', 'last_success': datetime.now(timezone.utc).isoformat(),
+            'window': {'from': '2027-01-01', 'to': '2027-12-31'}, **freshness}
+    payload = {'calendars': {source_key(url): {'freshness': info}},
+               'events': [{'title': 'Lecture', 'start': '2027-01-25T09:00:00', 'end': '2027-01-25T10:00:00',
+                           'source': source_key(url)}]}
+    inventory = [{'email': 'R@X', 'url': url}]
+    return blocked_slots([{'id': 1, 'email': email}], inventory, payload, [DAY], SLOTS)
+
+
+def test_timetable_booking_blocks_only_the_overlapping_interval():
+    blocked = availability_case()
+    assert set(blocked) == {(1, DAY, '08:00-11:00')}
+    assert blocked[(1, DAY, '08:00-11:00')][0] == 'timetable'
+
+
+@pytest.mark.parametrize('freshness', [
+    {'status': 'failed'},
+    {'last_success': (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()},
+    {'window': {'from': '2027-02-01', 'to': '2027-12-31'}},
+])
+def test_unverified_days_block_every_interval(freshness):
+    blocked = availability_case(**freshness)
+    assert len(blocked) == 4 and {v[0] for v in blocked.values()} == {'unverified'}
+
+
+def test_room_without_timetable_calendar_is_never_used():
+    blocked = blocked_slots([{'id': 1, 'email': 'none@x'}], [], {}, [DAY], SLOTS)
+    assert len(blocked) == 4
+
+
+# ── Import ───────────────────────────────────────────────────────────────
+
+PERIOD = (date(2027, 1, 25), date(2027, 1, 29))
+
+
+def test_csv_with_semicolons_bom_and_romanian_dates():
+    content = ('﻿disciplină;profesor;data;grupe;studenți;spațiere\n'
+               'Algoritmi;A. Pop;25.01.2027;30221,30222;54;2\n')
+    rows, errors = parse_file('s.csv', content, *PERIOD)
+    assert not errors
+    assert rows[0]['groups'] == ['30221', '30222'] and rows[0]['date'] == '2027-01-25'
+    assert rows[0]['spacing'] == 2 and rows[0]['duration'] == 180
+
+
+def test_every_error_has_file_and_row_and_the_file_is_rejected_whole():
+    content = ('disciplina,profesor,data,grupe,studenti,durata,spatiere\n'
+               'Algoritmi,A. Pop,2027-01-25,30221,54,180,1\n'
+               'Fizica,B. Pop,2027-03-01,30222,abc,240,3\n')
+    rows, errors = parse_file('s.csv', content, *PERIOD)
+    assert rows == []
+    assert all(e['file'] == 's.csv' and e['row'] == 'row 3' for e in errors)
+    messages = ' '.join(e['message'] for e in errors)
+    for part in ('outside the session', 'studenti', 'durata', 'spatiere'):
+        assert part in messages
+
+
+def test_missing_columns_and_json_input():
+    rows, errors = parse_file('s.csv', 'disciplina,profesor\nA,B\n', *PERIOD)
+    assert 'Missing column(s): data, studenti.' in errors[0]['message']
+    rows, errors = parse_file('s.json', '[{"disciplina": "A", "profesor": "B", "data": "2027-01-26", '
+                              '"grupe": "G1|G2", "studenti": 10}]', *PERIOD)
+    assert not errors and rows[0]['groups'] == ['G1', 'G2']
+
+
+def test_duplicate_code_across_files_is_an_error():
+    header = 'cod,disciplina,profesor,data,grupe,studenti\n'
+    files = [{'filename': 'a.csv', 'content': header + 'X1,A,P,2027-01-25,G1,10\n'},
+             {'filename': 'b.csv', 'content': header + 'X1,B,Q,2027-01-26,G2,10\n'}]
+    by_file, errors = parse_files(files, *PERIOD)
+    assert 'a.csv' in by_file and 'b.csv' not in by_file
+    assert 'Duplicate of an exam in a.csv, row 2' in errors[0]['message']
+
+
+# ── Routes and the full flow ─────────────────────────────────────────────
+
+@pytest.fixture
+def client(tmp_path):
+    return make_client(tmp_path)
+
+
+def make_client(tmp_path, admin=True, csrf=True, availability=samples.simulated_availability):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    db = samples.sqlite_db(tmp_path / 'routes.db')
+    with db() as conn:
+        samples.seed(conn)
+    app = Flask(__name__)
+    register_plugins(app, services={'is_admin': lambda: admin, 'csrf_valid': lambda: csrf,
+                                    'csrf_token': lambda: 't', 'db': db, 'demo': True,
+                                    'room_inventory': samples.inventory, 'room_availability': availability})
+    return app.test_client()
+
+
+B = '/api/plugins/exam_scheduler'
+
+
+def call(client, faculty, path, body=None):
+    headers = {'X-Faculty': faculty}
+    response = client.post(B + path, json=body, headers=headers) if body is not None else \
+        client.get(B + path, headers=headers)
+    return response.status_code, response.get_json(silent=True)
+
+
+def new_session(client, faculty, files):
+    status, data = call(client, faculty, '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})
+    assert status == 200
+    sid = data['session']['id']
+    payload = [{'filename': f, 'content': samples.read_sample(f)} for f in files]
+    status, data = call(client, faculty, f'/sessions/{sid}/import', {'files': payload})
+    assert status == 200, data
+    return sid
+
+
+def test_routes_require_admin_csrf_and_the_right_faculty(tmp_path, client):
+    assert make_client(tmp_path / 'a', admin=False).get(B + '/config').status_code == 401
+    assert make_client(tmp_path / 'b', csrf=False).post(B + '/sessions', json={}).status_code == 400
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    assert call(client, 'IE', f'/sessions/{sid}')[0] == 403
+
+
+def test_full_flow_two_faculties_share_rooms_without_conflicts(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    status, data = call(client, 'AC', f'/sessions/{ac}/run', {})
+    assert status == 200 and data['run']['stats']['scheduled'] == 12
+    [too_big] = data['run']['unscheduled']
+    assert too_big['subject'] == 'Electronica digitala' and too_big['reason'].startswith('Needs 140 seats')
+    status, data = call(client, 'AC', f'/sessions/{ac}/confirm', {})
+    assert data['booked'] == 12 and not data['conflicts']
+
+    ie = new_session(client, 'IE', ['ie-an1.csv'])
+    status, data = call(client, 'IE', f'/sessions/{ie}/run', {})
+    assert data['run']['stats']['scheduled'] == 4
+    ac_rooms = {(e['date'], e['confirmed']['slot'], e['confirmed']['room_id'])
+                for e in call(client, 'AC', f'/sessions/{ac}')[1]['exams'] if e['confirmed']}
+    ie_rooms = {(e['date'], e['assignment']['slot'], e['assignment']['room_id'])
+                for e in data['detail']['exams']}
+    assert not ac_rooms & ie_rooms
+    # D. Muresan examines at AC and IE on the same day: never in the same interval.
+    ac_detail = call(client, 'AC', f'/sessions/{ac}')[1]
+    ac_slot = next(e['confirmed']['slot'] for e in ac_detail['exams'] if e['professor'] == 'D. Muresan')
+    ie_slot = next(e['assignment']['slot'] for e in data['detail']['exams'] if e['professor'] == 'D. Muresan')
+    assert ac_slot != ie_slot
+    status, data = call(client, 'IE', f'/sessions/{ie}/confirm', {})
+    assert data['booked'] == 4 and not data['conflicts']
+
+
+def test_confirmed_exams_stay_until_retracted(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    call(client, 'AC', f'/sessions/{ac}/run', {})
+    call(client, 'AC', f'/sessions/{ac}/confirm', {})
+    before = {e['id']: e['confirmed'] for e in call(client, 'AC', f'/sessions/{ac}')[1]['exams']}
+    status, data = call(client, 'AC', f'/sessions/{ac}/run', {})
+    after = {e['id']: e['assignment'] for e in data['detail']['exams']}
+    for exam_id, booking in before.items():
+        if booking:
+            assert (after[exam_id]['slot'], after[exam_id]['room_id']) == (booking['slot'], booking['room_id'])
+    status, data = call(client, 'AC', f'/sessions/{ac}/retract', {})
+    assert data['retracted'] == sum(1 for b in before.values() if b)
+
+
+def test_reimport_keeps_pins_and_asks_before_removing_pinned_exams(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    exams = call(client, 'AC', f'/sessions/{ac}')[1]['exams']
+    alg = next(e for e in exams if e['code'] == 'AC2-ALG')
+    bd = next(e for e in exams if e['code'] == 'AC2-BD')
+    call(client, 'AC', f'/sessions/{ac}/exams/{alg["id"]}/pin', {'slot': '11:00-14:00', 'room_id': None})
+    call(client, 'AC', f'/sessions/{ac}/exams/{bd["id"]}/pin', {'slot': '08:00-11:00', 'room_id': None})
+    content = samples.read_sample('ac-cti-an2.csv')
+    shorter = '\n'.join(line for line in content.splitlines() if not line.startswith('AC2-BD'))
+    files = [{'filename': 'ac-cti-an2.csv', 'content': shorter}]
+    status, data = call(client, 'AC', f'/sessions/{ac}/import', {'files': files})
+    assert status == 409 and data['removed'][0]['subject'] == 'Baze de date'
+    status, data = call(client, 'AC', f'/sessions/{ac}/import', {'files': files, 'confirm_removals': True})
+    assert status == 200 and data['removed'] == 1
+    kept = next(e for e in data['detail']['exams'] if e['code'] == 'AC2-ALG')
+    assert kept['pin'] == {'slot': '11:00-14:00', 'room_id': None}
+
+
+def test_run_fails_closed_when_occupancy_is_unknown(tmp_path):
+    def unknown(start, end):
+        raise RuntimeError('import running')
+    client = make_client(tmp_path, availability=unknown)
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    assert call(client, 'AC', f'/sessions/{ac}/run', {})[0] == 503
+
+
+def test_export_and_template(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    call(client, 'AC', f'/sessions/{ac}/run', {})
+    csv_text = client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC').get_data(as_text=True)
+    assert csv_text.lstrip('﻿').startswith('data,interval,sala')
+    assert 'unscheduled' in csv_text and 'Needs 140 seats' in csv_text
+    assert ',30221;30222,' in csv_text and 'toata seria' in csv_text and ' | ' not in csv_text
+    rooms_in_csv = {row.split(',')[2] for row in csv_text.splitlines()[1:]} - {''}
+    assert rooms_in_csv and all(' - ' not in r and 'UTCN' not in r for r in rooms_in_csv)
+    assert rooms_in_csv <= {'Sala 40', 'Sala BT 503', 'Sala P03', 'Sala P04', 'Aula A1', 'Sala 11'}
+    template = client.get(B + '/template.csv').get_data(as_text=True)
+    rows, errors = parse_file('t.csv', template, *PERIOD)
+    assert not errors and len(rows) == 3 and rows[0]["groups"] == []
+
+
+def test_room_capacity_and_faculty_lists_are_saved(client):
+    rooms_list = call(client, 'AC', '/rooms')[1]['rooms']
+    room = next(r for r in rooms_list if r['capacity'] is None)
+    status, data = call(client, 'AC', f'/rooms/{room["id"]}', {'capacity': 33, 'faculties': ['AC', 'IE']})
+    assert status == 200 and data['room']['capacity'] == 33 and data['room']['faculties'] == ['AC', 'IE']
+    assert call(client, 'AC', f'/rooms/{room["id"]}', {'capacity': -1})[0] == 400
+
+
+def test_blocked_room_is_never_used_and_named_in_the_reasons(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    detail = call(client, 'AC', f'/sessions/{ac}/run', {})[1]['detail']
+    exams = {e['code']: e for e in detail['exams']}
+    a1 = next(r for r in detail['rooms'] if r['label'] == 'A1')
+    status, data = call(client, 'AC', f'/rooms/{a1["id"]}', {'blocked': True})
+    assert status == 200 and data['room']['blocked'] is True
+    assert call(client, 'AC', f'/rooms/{a1["id"]}', {'blocked': 'yes'})[0] == 400
+    detail = call(client, 'AC', f'/sessions/{ac}/run', {})[1]['detail']
+    assert all((e['assignment'] or {}).get('room_id') != a1['id'] for e in detail['exams'])
+    # Fixing an exam in the blocked room stops the run with the block as the reason.
+    call(client, 'AC', f'/sessions/{ac}/exams/{exams["AC2-ALG"]["id"]}/pin', {'room_id': a1['id']})
+    status, data = call(client, 'AC', f'/sessions/{ac}/run', {})
+    assert status == 409 and 'blocked on the Rooms screen' in str(data)
+    call(client, 'AC', f'/rooms/{a1["id"]}', {'blocked': False})
+    assert call(client, 'AC', f'/sessions/{ac}/run', {})[0] == 200
+
+
+def test_spacing_counts_empty_seats_between_students():
+    assert [exam(1, students=30, spacing=s).seats for s in (0, 1, 2)] == [30, 60, 90]
+    rows, errors = parse_file('s.csv', 'disciplina,profesor,data,studenti,spatiere\nA,B,2027-01-25,10,0\n', *PERIOD)
+    assert not errors and rows[0]['spacing'] == 0
+    rows, _ = parse_file('s.csv', 'disciplina,profesor,data,studenti\nA,B,2027-01-25,10\n', *PERIOD)
+    assert rows[0]['spacing'] == 0          # default: side by side
+
+
+def test_blocked_or_too_small_room_can_be_a_favourite_but_is_never_used(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    detail = call(client, 'AC', f'/sessions/{ac}')[1]
+    alg = next(e for e in detail['exams'] if e['code'] == 'AC2-ALG')      # 78 students
+    p04 = next(r for r in detail['rooms'] if r['label'] == 'P04')          # 30 seats
+    p03 = next(r for r in detail['rooms'] if r['label'] == 'P03')
+    call(client, 'AC', f'/rooms/{p03["id"]}', {'blocked': True})
+    for room in (p04, p03):
+        status, data = call(client, 'AC', f'/sessions/{ac}/exams/{alg["id"]}/favorite', {'room_id': room['id']})
+        assert status == 200
+    assert next(e for e in data['exams'] if e['id'] == alg['id'])['favorites'] == sorted([p04['id'], p03['id']])
+    data = call(client, 'AC', f'/sessions/{ac}/run', {})[1]
+    placed = next(e for e in data['detail']['exams'] if e['id'] == alg['id'])['assignment']
+    assert placed and placed['room_id'] not in (p04['id'], p03['id'])
+
+
+def test_deleting_a_session_releases_its_bookings(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    scheduled = call(client, 'AC', f'/sessions/{ac}/run', {})[1]['run']['stats']['scheduled']
+    call(client, 'AC', f'/sessions/{ac}/confirm', {})
+    assert call(client, 'AC', '/sessions')[1]['sessions'][0]['confirmed'] == scheduled
+    assert call(client, 'IE', f'/sessions/{ac}/delete', {})[0] == 403
+    status, data = call(client, 'AC', f'/sessions/{ac}/delete', {})
+    assert status == 200 and data['sessions'] == []
+    assert call(client, 'AC', f'/sessions/{ac}')[0] == 404
+    # Its rooms are free again for another session.
+    again = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    assert call(client, 'AC', f'/sessions/{again}/run', {})[1]['run']['stats']['scheduled'] == scheduled
+
+
+def test_a_faculty_can_be_deleted_only_without_sessions(client):
+    status, data = call(client, 'AC', '/faculties', {'code': 'ARH', 'name': 'Architecture'})
+    assert status == 200
+    room = call(client, 'AC', '/rooms')[1]['rooms'][0]
+    call(client, 'AC', f'/rooms/{room["id"]}', {'faculties': room['faculties'] + ['ARH']})
+    sid = call(client, 'ARH', '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['session']['id']
+    status, data = call(client, 'AC', '/faculties/ARH/delete', {})
+    assert status == 409 and 'session' in data['error']
+    call(client, 'ARH', f'/sessions/{sid}/delete', {})
+    status, data = call(client, 'AC', '/faculties/ARH/delete', {})
+    assert status == 200 and 'ARH' not in [f['code'] for f in data['faculties']]
+    assert all('ARH' not in r['faculties'] for r in call(client, 'AC', '/rooms')[1]['rooms'])
+    assert call(client, 'AC', '/faculties/ARH/delete', {})[0] == 404
+
+
+def test_demo_database_keeps_changes_across_restarts(tmp_path):
+    from plugins.exam_scheduler import demo
+    path = tmp_path / 'demo.db'
+    first = demo.create_app(path).test_client()
+    room = first.get(B + '/rooms').get_json()['rooms'][0]
+    first.post(B + f'/rooms/{room["id"]}', json={'capacity': 7, 'blocked': True})
+    first.post(B + '/faculties', json={'code': 'ARH', 'name': 'Architecture'})
+    again = demo.create_app(path).test_client().get(B + '/rooms').get_json()
+    kept = next(r for r in again['rooms'] if r['id'] == room['id'])
+    assert (kept['capacity'], kept['blocked']) == (7, True)
+    assert 'ARH' in [f['code'] for f in again['faculties']]
+    fresh = demo.create_app(path, fresh=True).test_client().get(B + '/rooms').get_json()
+    assert next(r for r in fresh['rooms'] if r['id'] == room['id'])['capacity'] != 7
+
+
+def test_a_room_confirmed_by_another_faculty_cannot_be_fixed_at_that_interval(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    call(client, 'AC', f'/sessions/{ac}/run', {})
+    call(client, 'AC', f'/sessions/{ac}/confirm', {})
+    ie = new_session(client, 'IE', ['ie-an1.csv'])
+    detail = call(client, 'IE', f'/sessions/{ie}')[1]
+    ie_rooms = {r['id'] for r in detail['rooms']}
+    dates = {e['date'] for e in detail['exams']}
+    taken = next(t for t in detail['taken'] if t['room_id'] in ie_rooms and t['date'] in dates)
+    assert taken['faculty_code'] == 'AC'
+    exam_ = next(e for e in detail['exams'] if e['date'] == taken['date'])
+    pin = f'/sessions/{ie}/exams/{exam_["id"]}/pin'
+    status, data = call(client, 'IE', pin, {'slot': taken['slot'], 'room_id': taken['room_id']})
+    assert status == 409 and 'confirmed by AC' in data['error']
+    other = next(s for s in detail['slots'] if s != taken['slot'])
+    assert call(client, 'IE', pin, {'slot': other, 'room_id': taken['room_id']})[0] == 200
+    # Its own confirmed exams never count as taken for AC.
+    assert call(client, 'AC', f'/sessions/{ac}')[1]['taken'] == []
+
+
+# ── All exams, by faculty and series ─────────────────────────────────────
+
+def test_overview_lists_every_faculty_by_faculty_then_series(client):
+    ac = new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    call(client, 'AC', f'/sessions/{ac}/run', {})
+    call(client, 'AC', f'/sessions/{ac}/confirm', {})
+    ie = new_session(client, 'IE', ['ie-an1.csv'])
+    # No faculty header: the overview is for every secretary.
+    status, data = call(client, '', '/overview')
+    assert status == 200
+    exams = data['exams']
+    order = [(e['faculty_code'], e['series']) for e in exams]
+    assert order == sorted(order, key=lambda fs: (fs[0], fs[1] == '(no series)'))
+    assert [f for f, _ in order] == sorted(f for f, _ in order)
+    ac_series = [s for f, s in order if f == 'AC']
+    assert ac_series.index('CTI2-B') > max(i for i, s in enumerate(ac_series) if s == 'CTI2-A')
+    # Each series is sorted by day, then interval.
+    cti = [e for e in exams if e['series'] == 'CTI2-A']
+    assert [(e['date'], e['slot'] or '~') for e in cti] == sorted((e['date'], e['slot'] or '~') for e in cti)
+    by_subject = {e['subject']: e for e in exams}
+    assert by_subject['Algoritmi']['status'] == 'confirmed' and by_subject['Algoritmi']['room']
+    big = by_subject['Electronica digitala']
+    assert big['status'] == 'unscheduled' and big['reason'].startswith('Needs 140 seats')
+    assert by_subject['Analiza matematica']['status'] == 'not_planned'   # IE never ran
+    # IE's file has no "serie" column and no specialization: the file name is the series.
+    assert by_subject['Fizica']['series'] == 'ie-an1'
+    # A draft is not a booking.
+    call(client, 'IE', f'/sessions/{ie}/run', {})
+    ie_exams = [e for e in call(client, '', '/overview')[1]['exams'] if e['faculty_code'] == 'IE']
+    assert {e['status'] for e in ie_exams} == {'planned'}
+
+
+def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
+    new_session(client, 'AC', ['ac-cti-an2.csv'])
+    new_session(client, 'IE', ['ie-an1.csv'])
+    _, data = call(client, '', '/overview?from=2027-01-27&to=2027-01-27')
+    assert {e['date'] for e in data['exams']} == {'2027-01-27'}
+    assert {e['faculty_code'] for e in data['exams']} == {'AC', 'IE'}
+    _, data = call(client, '', '/overview?only=IE')
+    assert {e['faculty_code'] for e in data['exams']} == {'IE'} and len(data['exams']) == 4
+    assert {s['faculty_code'] for s in data['sessions']} == {'AC', 'IE'}
+    response = client.get(B + '/overview.csv?only=AC')
+    text = response.get_data(as_text=True)
+    assert response.status_code == 200 and 'all-exams-AC' in response.headers['Content-Disposition']
+    header, first = text.lstrip('﻿').splitlines()[:2]
+    assert header.startswith('facultate,serie,specializare,an,data,interval,sala')
+    assert first.startswith('AC,CTI2-A,') and ',2027-01-25,' in first and 'not planned yet' in first
+
+
+def test_overview_filters_by_series_specialization_and_status_like_the_screen(client):
+    new_session(client, 'AC', ['ac-cti-an2.csv', 'ac-is-an3.csv'])
+    new_session(client, 'IE', ['ie-an1.csv'])
+    every = call(client, '', '/overview')[1]['exams']
+    specs = {e['specialization'] for e in every}
+    assert None in specs and len(specs - {None}) >= 1
+    spec = next(s for s in specs if s)
+    _, data = call(client, '', '/overview?spec=' + spec.upper())       # case-insensitive
+    assert data['exams'] and {e['specialization'] for e in data['exams']} == {spec}
+    _, data = call(client, '', '/overview?spec=-')
+    assert data['exams'] and {e['specialization'] for e in data['exams']} == {None}
+    _, data = call(client, '', '/overview?series=cti2-b')
+    assert data['exams'] and {e['series'] for e in data['exams']} == {'CTI2-B'}
+    _, data = call(client, '', '/overview?status=not_planned&only=IE')
+    assert len(data['exams']) == 4
+    assert call(client, '', '/overview?status=confirmed')[1]['exams'] == []
+    assert call(client, '', '/overview?status=bogus')[1]['exams'] == every
+    _, data = call(client, '', '/overview?q=algoritmi%20POPESCU')
+    assert [e['subject'] for e in data['exams']] == ['Algoritmi']
+    text = client.get(B + '/overview.csv?series=CTI2-B').get_data(as_text=True)
+    rows = text.lstrip('\ufeff').splitlines()[1:]
+    assert rows and all(r.startswith('AC,CTI2-B,') for r in rows)
+
+
+def test_sessions_can_be_named_and_renamed(client):
+    status, data = call(client, 'AC', '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-02-05',
+                                                    'name': '  Sesiune de  iarna AC '})
+    assert status == 200 and data['session']['name'] == 'Sesiune de iarna AC'
+    sid = data['session']['id']
+    assert call(client, 'AC', '/sessions')[1]['sessions'][0]['name'] == 'Sesiune de iarna AC'
+    status, data = call(client, 'AC', f'/sessions/{sid}/rename', {'name': 'Sesiunea de iarnă 2027'})
+    assert status == 200 and data['session']['name'] == 'Sesiunea de iarnă 2027'
+    assert call(client, 'AC', f'/sessions/{sid}')[1]['session']['name'] == 'Sesiunea de iarnă 2027'
+    assert call(client, 'AC', f'/sessions/{sid}/rename', {'name': 'x' * 200})[1]['session']['name'] == 'x' * 80
+    # Empty: the period is shown instead.
+    assert call(client, 'AC', f'/sessions/{sid}/rename', {'name': '   '})[1]['session']['name'] is None
+    assert call(client, 'AC', f'/sessions/{sid}/rename', {'name': 5})[0] == 400
+    # Only the faculty's own sessions.
+    assert call(client, 'IE', f'/sessions/{sid}/rename', {'name': 'Mine'})[0] == 403
+    assert {s['name'] for s in call(client, '', '/overview')[1]['sessions']} == {None}
+
+
+def test_a_faculty_adds_and_removes_one_room_without_touching_the_others(client):
+    rooms = call(client, 'AC', '/rooms')[1]['rooms']
+    room = next(r for r in rooms if 'AC' not in r['faculties'] and r['faculties'])
+    others = room['faculties']
+    status, data = call(client, 'AC', f'/rooms/{room["id"]}/faculty', {'on': True})
+    assert status == 200 and data['room']['faculties'] == sorted(others + ['AC'])
+    status, data = call(client, 'AC', f'/rooms/{room["id"]}/faculty', {'on': False})
+    assert status == 200 and data['room']['faculties'] == others
+    assert call(client, '', f'/rooms/{room["id"]}/faculty', {'on': True})[0] == 400
+    assert call(client, 'AC', f'/rooms/{room["id"]}/faculty', {'on': 'yes'})[0] == 400
+    assert call(client, 'AC', '/rooms/99999/faculty', {'on': True})[0] == 404
+
+
+def test_a_room_with_confirmed_exams_cannot_leave_the_list_and_a_fixed_one_asks(client, monkeypatch):
+    monkeypatch.setattr(store, '_today', lambda: '2026-12-01')
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    call(client, 'AC', f'/sessions/{sid}/confirm', {})
+    detail = call(client, 'AC', f'/sessions/{sid}')[1]
+    booked = detail['exams'][0]['confirmed']['room_id']
+    status, data = call(client, 'AC', f'/rooms/{booked}/faculty', {'on': False})
+    assert status == 409 and data['booked'] >= 1 and 'Retract' in data['error']
+    assert next(r for r in detail['rooms'] if r['id'] == booked)['booked']['AC'] >= 1
+    # Retracted, it can go; the plan still names it (no longer in the list).
+    call(client, 'AC', f'/sessions/{sid}/retract', {})
+    exam_ = detail['exams'][1]
+    free = next(r['id'] for r in detail['rooms'] if r['id'] != booked and r['capacity']
+                and r['capacity'] >= exam_['students'])
+    call(client, 'AC', f'/sessions/{sid}/exams/{exam_["id"]}/pin', {'slot': '08:00-11:00', 'room_id': free})
+    status, data = call(client, 'AC', f'/rooms/{free}/faculty', {'on': False})
+    assert status == 409 and data['needs_confirmation'] and data['pinned'] == [exam_['subject']]
+    status, _ = call(client, 'AC', f'/rooms/{free}/faculty', {'on': False, 'force': True})
+    assert status == 200
+    after = call(client, 'AC', f'/sessions/{sid}')[1]
+    pinned = next(e for e in after['exams'] if e['id'] == exam_['id'])['pin']
+    assert pinned == {'slot': '08:00-11:00', 'room_id': None}       # the interval stays fixed
+    first = detail['exams'][0]
+    call(client, 'AC', f'/sessions/{sid}/exams/{first["id"]}/favorite', {'room_id': booked, 'on': True})
+    assert call(client, 'AC', f'/rooms/{booked}/faculty', {'on': False})[0] == 200
+    # Its drafts are dropped; a favourite still names it, marked as out of the list.
+    after = call(client, 'AC', f'/sessions/{sid}')[1]
+    assert all((e['assignment'] or {}).get('room_id') != booked for e in after['exams'])
+    rooms = {r['id']: r for r in after['rooms']}
+    assert rooms[booked]['in_list'] is False and rooms[booked]['name']
+    assert all(r['in_list'] for i, r in rooms.items() if i != booked)
+
+
+def test_booking_intervals_are_fixed(client):
+    assert client.post(B + '/settings/slots', json={'slots': ['08:00-10:00']},
+                       headers={'X-CSRF-Token': 'ok'}).status_code in (404, 405)
+    assert call(client, 'AC', '/config')[1]['slots'] == ['08:00-11:00', '11:00-14:00', '14:00-17:00',
+                                                          '17:00-20:00']
+
+
+def test_overview_needs_admin_and_handles_a_missing_series(tmp_path, client):
+    assert make_client(tmp_path / 'x', admin=False).get(B + '/overview').status_code == 401
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    # Databases made before the "series" column have NULL there.
+    db = samples.sqlite_db(tmp_path / 'routes.db')
+    with db() as conn:
+        conn.execute('UPDATE exam_exams SET series = NULL WHERE session_id = ? AND subject = ?',
+                     (sid, 'Algoritmi'))
+    exams = call(client, '', '/overview')[1]['exams']
+    assert exams[-1]['subject'] == 'Algoritmi' and exams[-1]['series'] == '(no series)'
+
+
+def test_a_faculty_without_rooms_is_told_to_add_rooms():
+    p = problem([exam(1)], [])
+    [reason] = solve(p).unscheduled
+    assert reason['code'] == 'no_rooms' and 'Rooms screen' in reason['reason']
+
+
+def test_reimport_that_moves_an_exam_to_another_day_releases_its_old_place(client):
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    call(client, 'AC', f'/sessions/{sid}/confirm', {})
+    moved = samples.read_sample('ac-cti-an2.csv').replace(
+        'AC2-ALG,Algoritmi,A. Popescu,2027-01-25', 'AC2-ALG,Algoritmi,A. Popescu,2027-01-26')
+    payload = {'files': [{'filename': 'ac-cti-an2.csv', 'content': moved}]}
+    status, data = call(client, 'AC', f'/sessions/{sid}/import', payload)
+    # Its room on the old day is confirmed: the secretary is asked first.
+    assert status == 409 and [r['subject'] for r in data['removed']] == ['Algoritmi']
+    assert data['removed'][0]['date_changed']
+    status, data = call(client, 'AC', f'/sessions/{sid}/import', {**payload, 'confirm_removals': True})
+    assert status == 200
+    algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
+    assert algo['date'] == '2027-01-26' and algo['confirmed'] is None and algo['assignment'] is None
+    assert not any(t['subject'] == 'Algoritmi' for t in call(client, 'IE', '/overview')[1]['exams']
+                   if t['status'] == 'confirmed')
+    # The run places it on its new day and Confirm books that day.
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    assert call(client, 'AC', f'/sessions/{sid}/confirm', {})[1]['booked'] == 1
+    over = next(e for e in call(client, '', '/overview')[1]['exams'] if e['subject'] == 'Algoritmi')
+    assert over['status'] == 'confirmed' and over['date'] == '2027-01-26'
+
+
+def test_reimport_with_a_new_date_drops_a_draft_place_without_asking(client):
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    moved = samples.read_sample('ac-cti-an2.csv').replace(
+        'AC2-ALG,Algoritmi,A. Popescu,2027-01-25', 'AC2-ALG,Algoritmi,A. Popescu,2027-01-26')
+    status, data = call(client, 'AC', f'/sessions/{sid}/import',
+                        {'files': [{'filename': 'ac-cti-an2.csv', 'content': moved}]})
+    assert status == 200
+    algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
+    assert algo['assignment'] is None
+
+
+def test_confirm_skips_drafts_made_stale_on_the_rooms_screen(client, monkeypatch):
+    monkeypatch.setattr(store, '_today', lambda: '2026-12-01')
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    detail = call(client, 'AC', f'/sessions/{sid}/run', {})[1]['detail']
+    placed = [e for e in detail['exams'] if e['assignment']]
+    blocked_room = placed[0]['assignment']['room_id']
+    call(client, 'AC', f'/rooms/{blocked_room}', {'blocked': True})
+    status, data = call(client, 'AC', f'/sessions/{sid}/confirm', {})
+    assert status == 200
+    stale = {c['exam_id'] for c in data['conflicts']}
+    assert placed[0]['id'] in stale and all('blocked' in c['message'] for c in data['conflicts'])
+    assert data['booked'] == len(placed) - len(stale)
+    assert all(e['confirmed'] is None for e in data['detail']['exams'] if e['id'] in stale)
+    # A room taken out of the list drops its drafts: those exams wait for the next run.
+    call(client, 'AC', f'/rooms/{blocked_room}', {'blocked': False})
+    call(client, 'AC', f'/rooms/{blocked_room}/faculty', {'on': False, 'force': True})
+    exams = call(client, 'AC', f'/sessions/{sid}')[1]['exams']
+    assert all((e['assignment'] or {}).get('room_id') != blocked_room for e in exams if not e['confirmed'])
+
+
+def test_a_booking_on_a_past_day_of_an_open_session_still_guards_the_room(client, monkeypatch):
+    sid = new_session(client, 'AC', ['ac-cti-an2.csv'])
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    call(client, 'AC', f'/sessions/{sid}/confirm', {})
+    exams = call(client, 'AC', f'/sessions/{sid}')[1]['exams']
+    first = min((e for e in exams if e['confirmed']), key=lambda e: e['date'])
+    # The session is in progress and that exam's day is over.
+    monkeypatch.setattr(store, '_today', lambda: '2027-01-29')
+    room = first['confirmed']['room_id']
+    status, data = call(client, 'AC', f'/rooms/{room}/faculty', {'on': False})
+    assert status == 409 and data['booked'] >= 1
+    # Once the session is over the room may leave the list.
+    monkeypatch.setattr(store, '_today', lambda: '2027-01-30')
+    assert call(client, 'AC', f'/rooms/{room}/faculty', {'on': False})[0] == 200

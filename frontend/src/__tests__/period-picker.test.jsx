@@ -1,0 +1,60 @@
+import React from 'react'
+import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi } from 'vitest'
+import PeriodPicker, { clickDay, dayCount } from '../plugins/exams/PeriodPicker'
+
+const day = (label) => screen.getByRole('button', { name: new RegExp('^' + label) })
+
+function setup(value = { from: '2027-01-25', to: '2027-01-29' }, marks = {}) {
+  const onChange = vi.fn()
+  render(<PeriodPicker value={value} onChange={onChange} marks={marks} today="2027-01-20" />)
+  return onChange
+}
+
+describe('Period picker', () => {
+  it('counts days in either order and picks ranges in either order', () => {
+    expect(dayCount('2027-01-25', '2027-01-29')).toBe(5)
+    expect(dayCount('2027-01-29', '2027-01-25')).toBe(5)
+    expect(clickDay(null, '2027-01-28')).toEqual({ anchor: '2027-01-28', range: null })
+    expect(clickDay('2027-01-28', '2027-01-26').range).toEqual({ from: '2027-01-26', to: '2027-01-28' })
+  })
+
+  it('shows the selected month, band ends and exam marks', () => {
+    setup(undefined, { '2027-01-27': 5 })
+    expect(screen.getByText('January 2027')).toBeTruthy()
+    expect(day('Mon 25 Jan 2027, start of session').getAttribute('aria-pressed')).toBe('true')
+    expect(day('Fri 29 Jan 2027, end of session')).toBeTruthy()
+    expect(day('Wed 27 Jan 2027, 5 exams')).toBeTruthy()
+    expect(screen.getByText('5 days')).toBeTruthy()
+  })
+
+  it('selects a new period with two clicks and previews it on hover', () => {
+    const onChange = setup()
+    fireEvent.click(day('Mon 1 Feb 2027'))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByText(/Now choose the end day/)).toBeTruthy()
+    fireEvent.mouseEnter(day('Wed 3 Feb 2027'))
+    expect(day('Tue 2 Feb 2027').closest('.ep-picker-cell').className).toContain('preview')
+    fireEvent.click(day('Fri 5 Feb 2027'))
+    expect(onChange).toHaveBeenCalledWith({ from: '2027-02-01', to: '2027-02-05' })
+  })
+
+  it('limits the period to 31 days and cancels with Escape', () => {
+    setup()
+    fireEvent.click(day('Fri 1 Jan 2027'))
+    expect(day('Mon 1 Feb 2027').disabled).toBe(true)
+    expect(day('Sun 31 Jan 2027').disabled).toBe(false)
+    fireEvent.keyDown(day('Sun 31 Jan 2027'), { key: 'Escape' })
+    expect(screen.queryByText(/Now choose/)).toBeNull()
+  })
+
+  it('moves by keyboard and offers week presets', () => {
+    const onChange = setup()
+    const start = day('Mon 25 Jan 2027')
+    start.focus()
+    fireEvent.keyDown(start, { key: 'ArrowDown' })
+    expect(day('Mon 1 Feb 2027').tabIndex).toBe(0)
+    fireEvent.click(screen.getByText('2 weeks'))
+    expect(onChange).toHaveBeenCalledWith({ from: '2027-01-25', to: '2027-02-05' })
+  })
+})
