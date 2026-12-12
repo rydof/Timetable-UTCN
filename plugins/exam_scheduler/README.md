@@ -137,13 +137,18 @@ Room names in reasons are short: "Aula A1 (DAIC)" rather than
 
 Objective, strictly in order: most exams scheduled → most exams in a favourite
 room (so a favourite ticked after a run moves the exam there) → fewest moves
-against the previous run → avoid evening (17:00–20:00)
-when a daytime slot fits → the parts of a split series (same subject, professor
-and day, different groups) one after the other in one room: short parts in
-one interval, parts of a whole interval each in consecutive intervals (else
-side by side in two rooms) → fewest 3-hour room blocks opened → own rooms before rooms other
-faculties also list (so whoever plans first leaves the shared halls free) → fewest wasted
-seats → earlier intervals first (08:00 → 11:00 → 14:00 → 17:00).
+against the previous run → the parts of a split series (same subject,
+professor and day, different groups) one after the other in one room: short
+parts in one interval, parts of a whole interval each in consecutive
+intervals → each exam at its series' hour: a series rotates through the
+intervals across its exams in day order (08:00 → 11:00 → 14:00 → 17:00 →
+08:00 → 11:00 → 14:00, then again), so the evening comes up half as often as
+a daytime hour and no series always starts at 08:00; each series starts the
+cycle at its own point (from its name, so every run agrees, and planning
+first gives a faculty no claim on the mornings); the nearer an interval to
+that hour the better, the evening one step further → fewest 3-hour room
+blocks opened → own rooms before rooms other faculties also list (so whoever
+plans first leaves the shared halls free) → fewest wasted seats.
 Solved per day with OR-Tools CP-SAT (5 s limit per day).
 
 **Confirmed = locked (`SCHEMA_VERSION` 3 and later).** After Confirm, an exam stays in
@@ -224,7 +229,7 @@ and five series files built from real AC (Romanian and English lines), IE and
 FAU timetables (Session → "Load
 demo files"). `demo_files/README.md` walks through the four demonstration
 scenarios, in a three-week session (25 January – 14 February 2027): 24
-exams, 12 groups, 8 rooms and 5 exam days; a 75 and a 60 in the
+exams, 12 groups, 8 rooms, 5 exam days a series; a 75 and a 60 in the
 same interval; an exam that fits no room; and closing a room. Two series
 split one exam: in two short parts, and in two long ones. A database made
 before these files has the old rooms: start it with `--fresh`.

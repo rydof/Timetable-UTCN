@@ -39,7 +39,7 @@ def build_problem(conn, session, inventory, payload, now=None):
     rows = store.exams(conn, session['id'])
     units = exam_units(rows)
     exams = [Exam(e['id'], e['key'], e['subject'], e['professor'], units[e['id']], e['students'],
-                  date.fromisoformat(e['date']), e['duration'], e['spacing'])
+                  date.fromisoformat(e['date']), e['duration'], e['spacing'], e['series'] or '')
              for e in rows]
     room_rows = store.rooms(conn, faculty)
     rooms = [Room(r['id'], room_display(r['name'], r['building']), r['capacity'], r['building'] or '')

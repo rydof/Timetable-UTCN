@@ -17,7 +17,7 @@ from plugins.exam_scheduler import samples, store
 from tests.exam_fixtures import FIXTURE
 from plugins.exam_scheduler.availability import blocked_slots, source_key
 from plugins.exam_scheduler.importer import parse_file, parse_files
-from plugins.exam_scheduler.model import Exam, Problem, Room
+from plugins.exam_scheduler.model import Exam, Problem, Room, parse_slot
 from plugins.exam_scheduler.planner import exam_units
 from plugins.exam_scheduler.solver import compare, solve
 
@@ -300,11 +300,12 @@ def test_two_long_parts_of_a_series_take_consecutive_intervals_in_one_room():
     assert sorted(slot for slot, _ in places.values()) == ['08:00-11:00', '11:00-14:00']
 
 
-def test_long_parts_run_side_by_side_rather_than_reach_into_the_evening():
+def test_long_parts_stay_together_even_into_the_evening():
     halves = [exam(1, 'Fizica', 'P. Pop', groups=('G1',), students=39),
               exam(2, 'Fizica', 'P. Pop', groups=('G2',), students=39)]
-    p = problem(halves, rooms(80, 80), slots=['14:00-17:00', '17:00-20:00'])
-    assert {slot for slot, _ in placed(solve(p)).values()} == {'14:00-17:00'}
+    places = placed(solve(problem(halves, rooms(80, 80), slots=['14:00-17:00', '17:00-20:00'])))
+    assert places[1][1] == places[2][1]
+    assert {slot for slot, _ in places.values()} == {'14:00-17:00', '17:00-20:00'}
 
 
 def test_consecutive_means_one_interval_ends_where_the_next_begins():
@@ -313,6 +314,39 @@ def test_consecutive_means_one_interval_ends_where_the_next_begins():
     gap = problem(halves, rooms(80, 80), slots=['08:00-11:00', '12:00-15:00'])
     places = placed(solve(gap))                                      # no consecutive pair: earliest wins
     assert {slot for slot, _ in places.values()} == {'08:00-11:00'}
+
+
+def series_exams(series, days, first_id=1):
+    return [Exam(first_id + i, f'k{first_id + i}', f'Subject {i}', f'Prof {first_id + i}', (f'series {series}',),
+                 30, DAY + timedelta(days=d), series=series) for i, d in enumerate(days)]
+
+
+def test_a_series_rotates_through_the_intervals_with_the_evening_half_as_often():
+    from plugins.exam_scheduler.solver import hour_cycle
+    cycle = hour_cycle(SLOTS)
+    assert cycle == SLOTS + SLOTS[:3]                  # 08 11 14 17 08 11 14
+    exams = series_exams('CTI2-A', [0, 2, 4, 6, 8, 10, 12])
+    slots = [placed(solve(problem(exams, rooms(40))))[e.id][0] for e in exams]
+    start = next(i for i in range(7) if [cycle[(i + k) % 7] for k in range(7)] == slots)
+    assert start is not None
+    assert sorted(slots.count(s) for s in SLOTS) == [1, 2, 2, 2]       # 17:00 once, the others twice
+    assert slots == [placed(solve(problem(exams, rooms(40))))[e.id][0] for e in exams]   # same every run
+
+
+def test_series_start_their_rotation_at_different_hours():
+    names = ['CTI2-A', 'CTI2-B', 'IE2', 'ARH1', 'ARH2', 'IS3-A']
+    firsts = set()
+    for n, name in enumerate(names):
+        [only] = series_exams(name, [n], first_id=n + 1)
+        firsts.add(placed(solve(problem([only], rooms(40))))[only.id][0])
+    assert len(firsts) > 1
+
+
+def test_split_parts_share_their_series_hour():
+    a = Exam(1, 'k1', 'Fizica', 'P', ('G1',), 30, DAY, 90, series='S1')
+    b = Exam(2, 'k2', 'Fizica', 'P', ('G2',), 30, DAY, 90, series='S1')
+    places = placed(solve(problem([a, b], rooms(80))))
+    assert places[1] == places[2]
 
 
 # ── Reasons and invalid pins ─────────────────────────────────────────────
@@ -825,7 +859,7 @@ def demo_session(client, faculty):
     return sid
 
 
-def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
+def test_demo_set_is_24_exams_12_groups_8_rooms_5_exam_days_a_series(demo_client):
     exams = []
     for faculty in ('AC', 'IE', 'FAU'):
         exams += call(demo_client, faculty, f'/sessions/{demo_session(demo_client, faculty)}')[1]['exams']
@@ -835,14 +869,19 @@ def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
     subjects = {(e['series'], e['subject']) for e in exams}
     listed = {s: {g for e in exams if e['series'] == s for g in e['groups']} for s, _ in subjects}
     groups = sum(len(g) or 1 for g in listed.values())
-    assert len(exams) == 26 and len(subjects) == 24 and groups == 12 and len({e['date'] for e in exams}) == 5
+    assert len(exams) == 26 and len(subjects) == 24 and groups == 12
+    days = {s: {e['date'] for e in exams if e['series'] == s} for s, _ in subjects}
+    assert max(len(d) for d in days.values()) == 5
+    # Series of one faculty take different days; the two architecture years
+    # share one (the 75 and the 60 of the same interval).
+    assert not days['CTI2-A'] & days['CTI2-E'] and days['ARH1'] & days['ARH2'] == {'2027-02-03'}
     assert len(rooms) == 8 and all(r['capacity'] and not r['blocked'] for r in rooms)
     assert {e['series']: e['section'] for e in exams if e['series'].startswith('CTI')} == {'CTI2-A': 'RO', 'CTI2-E': 'EN'}
     # One exam a day per series, about evenly spread over the three weeks.
     for series in {e['series'] for e in exams}:
         days = sorted({date.fromisoformat(e['date']) for e in exams if e['series'] == series})
         gaps = [(b - a).days for a, b in zip(days, days[1:])]
-        assert min(gaps) >= 4 and max(gaps) <= 5, (series, gaps)
+        assert min(gaps) >= 4 and max(gaps) <= 6, (series, gaps)
 
 
 def test_demo_two_exams_in_the_same_interval_get_the_60_and_80_seat_rooms(demo_client):
@@ -868,9 +907,8 @@ def test_demo_exactly_one_exam_fits_no_room_and_says_why(demo_client):
 def test_demo_closing_a_room_moves_its_exam_and_keeps_the_fixed_one(demo_client):
     sid = demo_session(demo_client, 'AC')
     detail = call(demo_client, 'AC', f'/sessions/{sid}/run', {})[1]['detail']
-    day = [e for e in detail['exams'] if e['date'] == '2027-01-25']
-    fixed = next(e for e in day if e['series'] == 'CTI2-A')        # Algoritmi fundamentali
-    moved = next(e for e in day if e['series'] == 'CTI2-E')        # Fundamental algorithms
+    fixed = next(e for e in detail['exams'] if e['date'] == '2027-01-25')   # Algoritmi fundamentali, CTI2-A
+    moved = next(e for e in detail['exams'] if e['date'] == '2027-01-26')   # Fundamental algorithms, CTI2-E
     assert fixed['assignment']['room_id'] != moved['assignment']['room_id']
     call(demo_client, 'AC', f'/sessions/{sid}/exams/{fixed["id"]}/pin', dict(fixed['assignment']))
     call(demo_client, 'AC', f'/rooms/{moved["assignment"]["room_id"]}', {'blocked': True})
@@ -882,14 +920,16 @@ def test_demo_closing_a_room_moves_its_exam_and_keeps_the_fixed_one(demo_client)
 
 def test_demo_split_series_sit_their_parts_one_after_the_other_in_one_room(demo_client):
     # Two 90-minute parts share one interval; two 3-hour parts take two in a row.
-    for faculty, subject, places in (('AC', 'Baze de date', {('08:00-11:00', '08:00-09:30'),
-                                                             ('08:00-11:00', '09:30-11:00')}),
-                                     ('IE', 'Electronica', {('08:00-11:00', None), ('11:00-14:00', None)})):
+    def parts(faculty, subject):
         sid = demo_session(demo_client, faculty)
-        parts = [e['assignment'] for e in call(demo_client, faculty, f'/sessions/{sid}/run', {})[1]['detail']['exams']
+        found = [e['assignment'] for e in call(demo_client, faculty, f'/sessions/{sid}/run', {})[1]['detail']['exams']
                  if e['subject'] == subject]
-        assert len({p['room_id'] for p in parts}) == 1, subject
-        assert {(p['slot'], p['sub_slot']) for p in parts} == places, subject
+        assert len(found) == 2 and len({p['room_id'] for p in found}) == 1, subject
+        return found
+    short = parts('AC', 'Baze de date')
+    assert short[0]['slot'] == short[1]['slot'] and None not in {p['sub_slot'] for p in short}
+    long = sorted(parse_slot(p['slot']) for p in parts('IE', 'Electronica'))
+    assert long[0][1] == long[1][0] and {p['sub_slot'] for p in parts('IE', 'Electronica')} == {None}
 
 
 def test_a_room_confirmed_by_another_faculty_cannot_be_fixed_at_that_interval(client):
@@ -1540,13 +1580,14 @@ def test_demo_poo_halves_pack_and_confirm_in_one_room_with_sub_slots_in_detail_o
     ac = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv', 'ac-is3.csv'])
     status, data = call(client, 'AC', f'/sessions/{ac}/run', {})
     assert status == 200 and data['run']['stats']['scheduled'] == 12
-    # Zero AC exams placed at 17:00-20:00
-    assert all((e['assignment'] or {}).get('slot') != '17:00-20:00' for e in data['detail']['exams'])
     poo = [e for e in data['detail']['exams'] if e['subject'] == 'Programare orientata pe obiecte']
     assert len(poo) == 2
     assert poo[0]['assignment']['room_id'] == poo[1]['assignment']['room_id']
-    assert poo[0]['assignment']['slot'] == poo[1]['assignment']['slot'] == '08:00-11:00'
-    assert {e['assignment']['sub_slot'] for e in poo} == {'08:00-09:30', '09:30-11:00'}
+    slot = poo[0]['assignment']['slot']
+    assert poo[1]['assignment']['slot'] == slot
+    start, end = slot.split('-')
+    middle = f'{int(start[:2]) + 1:02d}:30'
+    assert {e['assignment']['sub_slot'] for e in poo} == {f'{start}-{middle}', f'{middle}-{end}'}
     # Single 180m exam has sub_slot=None
     algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
     assert algo['assignment']['sub_slot'] is None
@@ -1555,12 +1596,12 @@ def test_demo_poo_halves_pack_and_confirm_in_one_room_with_sub_slots_in_detail_o
     assert conf['booked'] == 12 and not conf['conflicts']
     over = call(client, '', '/overview')[1]['exams']
     over_poo = [e for e in over if e['subject'] == 'Programare orientata pe obiecte']
-    assert {e['sub_slot'] for e in over_poo} == {'08:00-09:30', '09:30-11:00'}
+    assert {e['sub_slot'] for e in over_poo} == {e['assignment']['sub_slot'] for e in poo}
 
     rows = read_csv(client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC'))
     col = {name: i for i, name in enumerate(rows[0])}
     csv_poo = [r[col['interval']] for r in rows[1:] if r[col['disciplina']] == 'Programare orientata pe obiecte']
-    assert set(csv_poo) == {'08:00-09:30', '09:30-11:00'}
+    assert set(csv_poo) == {e['assignment']['sub_slot'] for e in poo}
 
 
 def test_migrates_v2_exam_bookings_unique_constraint_and_guards_shared_reimport_overflow(tmp_path):

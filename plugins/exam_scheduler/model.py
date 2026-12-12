@@ -110,6 +110,7 @@ class Exam:
     day: date
     duration: int = MAX_DURATION
     spacing: int = 0
+    series: str = ''    # the series name: its exams rotate through the day's intervals
 
     @property
     def seats(self):

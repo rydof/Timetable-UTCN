@@ -20,24 +20,30 @@ Objective, strictly in this order (lexicographic weights):
   1. most exams scheduled
   2. most exams in a favourite room
   3. fewest moves against the previous run
-  4. avoid the evening interval when a daytime one fits
-  5. parts of one exam (a series split by groups: same subject, professor
+  4. parts of one exam (a series split by groups: same subject, professor
      and day) one after the other in the same room, as the professor would
      sit them: short parts in one interval, long ones in consecutive ones
+  5. each exam at its series' hour: a series rotates through the intervals
+     across its exams, in day order (08:00, 11:00, 14:00, 17:00, 08:00,
+     11:00, 14:00, then again), so the evening comes up half as often as a
+     daytime hour; it starts at a point of its own (from its name, so every
+     run agrees). The nearer an interval to that hour the better; the
+     evening, when not the series' hour, a step further. An exam with no
+     series prefers the earliest interval.
   6. fewest 3-hour room blocks opened
   7. own rooms before rooms other faculties also list (an early faculty
      leaves the shared halls to the others)
   8. fewest wasted seats (best fit keeps big rooms for big series)
-  9. earlier intervals first
 """
 from __future__ import annotations
 
 import time
+import zlib
 from dataclasses import dataclass, field
 
 from ortools.sat.python import cp_model
 
-from .model import Problem, parse_slot, slot_minutes, who_label
+from .model import Problem, norm, parse_slot, slot_minutes, who_label
 
 
 @dataclass
@@ -183,6 +189,40 @@ def validate_pins(problem):
     return list(invalid.values())
 
 
+def _is_evening(slot):
+    parsed = parse_slot(slot)
+    return bool(parsed) and parsed[0] >= 17 * 60
+
+
+def hour_cycle(slots):
+    """The hours a series takes in turn: every daytime interval twice for
+    each evening one (08, 11, 14, 17, 08, 11, 14)."""
+    daytime = [s for s in slots if not _is_evening(s)]
+    evening = [s for s in slots if _is_evening(s)]
+    return daytime + evening + daytime if daytime else list(slots)
+
+
+def hour_costs(problem):
+    """{exam_id: {slot: cost}}: how far each interval is from the hour the
+    exam's series has reached in its rotation (0 = that hour)."""
+    order = {s: i for i, s in enumerate(problem.slots)}
+    cycle = hour_cycle(problem.slots)
+    days = {}
+    for exam in problem.exams:
+        days.setdefault(norm(exam.series), set()).add(exam.day)
+    costs = {}
+    for exam in problem.exams:
+        key = norm(exam.series)
+        if key:
+            turn = sorted(days[key]).index(exam.day)
+            hour = cycle[(zlib.crc32(key.encode()) + turn) % len(cycle)]
+        else:
+            hour = problem.slots[0]
+        costs[exam.id] = {s: abs(order[s] - order[hour]) + (1 if s != hour and _is_evening(s) else 0)
+                          for s in problem.slots}
+    return costs
+
+
 def _consecutive_parts(model, problem, exams, x):
     """Indicators, one per placement of two parts of a split exam (same
     subject and professor, no common group) one after the other in one room:
@@ -216,8 +256,8 @@ def _solve_day(problem, exams, time_limit, workers):
     model = cp_model.CpModel()
     x = {}
     by_room_prof, by_group, by_prof_subj_room = {}, {}, {}
-    count, keep, fav, evening, waste, early, share = [], [], [], [], [], [], []
-    slot_index = {s: i for i, s in enumerate(problem.slots)}
+    count, keep, fav, waste, early, share = [], [], [], [], [], []
+    costs = hour_costs(problem)
     max_waste = max_share = 0
     for exam in exams:
         options = candidates(problem, exam)
@@ -243,12 +283,9 @@ def _solve_day(problem, exams, time_limit, workers):
                 keep.append(literal)
             if room_id in problem.favorites.get(exam.id, ()):
                 fav.append(literal)
-            parsed = parse_slot(slot)
-            if parsed and parsed[0] >= 17 * 60:
-                evening.append(literal)
-            idx = slot_index.get(slot, 0)
-            if idx:
-                early.append((idx, literal))
+            cost = costs[exam.id][slot]
+            if cost:
+                early.append((cost, literal))
         max_waste += worst
         max_share += worst_share
         if exam.id in problem.pins or exam.id in problem.locked:
@@ -299,27 +336,25 @@ def _solve_day(problem, exams, time_limit, workers):
     together = _consecutive_parts(model, problem, exams, x)
 
     # Lexicographic weights (strict order):
-    # 1. count, 2. fav, 3. keep, 4. -evening, 5. together, 6. -room_blocks, 7. -shared, 8. -waste, 9. -early
+    # 1. count, 2. fav, 3. keep, 4. together, 5. -hour, 6. -room_blocks, 7. -shared, 8. -waste
     # (a favourite ticked after a run must win over staying where it was)
-    max_early = len(exams) * max(len(problem.slots) - 1, 1)
-    w_waste = max_early + 1
-    w_share = max_waste * w_waste + max_early + 1
+    max_hour = len(exams) * (len(problem.slots) + 1)
+    w_share = max_waste + 1
     w_block = max_share * w_share + w_share
-    w_tog = len(room_blocks) * w_block + w_block
-    w_eve = len(together) * w_tog + w_tog
-    w_keep = len(evening) * w_eve + w_eve
+    w_hour = len(room_blocks) * w_block + w_block
+    w_tog = max_hour * w_hour + w_hour
+    w_keep = len(together) * w_tog + w_tog
     w_fav = len(keep) * w_keep + w_keep
     w_count = len(fav) * w_fav + w_fav
     model.Maximize(
         w_count * sum(count)
         + w_keep * sum(keep)
         + w_fav * sum(fav)
-        - w_eve * sum(evening)
         + w_tog * sum(together)
+        - w_hour * sum(cost * literal for cost, literal in early)
         - w_block * sum(room_blocks)
         - w_share * sum(others * literal for others, literal in share)
-        - w_waste * sum(extra * literal for extra, literal in waste)
-        - sum(idx * literal for idx, literal in early)
+        - sum(extra * literal for extra, literal in waste)
     )
 
     solver = cp_model.CpSolver()
