@@ -13,9 +13,27 @@ exams screen; `only` is a faculty code, the dates are inclusive, `spec` is a
 specialization and `year` a year (`-` = none given), `series` and `spec` ignore case and
 accents, `q` needs every word somewhere in the exam; all are optional.
 `POST /rooms/<id>/faculty {on}` adds a room to (or takes it out of) the
-current faculty's list, one link only. `POST /sessions/<id>/rename {name}`
-names a session (empty: the period is shown). The booking intervals are fixed
+current faculty's list, one link only. The booking intervals are fixed
 (08–11, 11–14, 14–17, 17–20).
+
+**Sessions are shared.** A session of the university ("Sesiunea de iarnă
+2027": a name and its days, table `exam_periods`) is the same for every
+faculty; each faculty plans its exams in its own part of it (`exam_sessions`,
+one per faculty and session, made when the faculty first opens it). Exams,
+fixes, runs and confirmations stay each faculty's own.
+`GET /periods` lists the sessions (with the current faculty's part and the
+faculties that have exams in each), `POST /periods {name, date_from,
+date_to}` creates one (refused when another has exactly these days),
+`POST /periods/<id>/rename {name}`, `POST /periods/<id>/delete` (only while
+no faculty has exams in it), `POST /periods/<id>/open` gives the current
+faculty's part. `POST /sessions {date_from, date_to}` opens the session with
+exactly these days (made if none has them); `POST /sessions/<id>/rename`
+renames the shared session, `POST /sessions/<id>/delete` removes only the
+faculty's exams. Older databases are moved over on start: faculty sessions
+with exactly the same days become one shared session, others stay apart.
+Today any signed-in secretary may create, rename or delete a session
+(`TODO(admin-only)` in `__init__.py`: the university administration, once
+there is Microsoft 365 login).
 
 ## Screens
 
@@ -40,11 +58,15 @@ sessions.
    faculty has confirmed exams in it asks first. A room with the faculty's
    confirmed exams cannot be removed until they are retracted; one fixed on
    exams asks, then is unfixed there (a fixed interval stays).
-2. **Exams**: the faculty's sessions (tagged In progress / Upcoming / Past),
-   a new session from a calendar range (click the first day, then the last, or
-   click the first day and *1/2/3 weeks*, counted from it) and a name (suggested from the period,
-   e.g. "Sesiunea de iarnă AC 2027"; *Rename* on the session's title changes
-   it), then the files: drag and drop (or
+2. **Exams**: the university's sessions (tagged In progress / Upcoming /
+   Past), each with how far the faculty is ("AC: 13 exams, 12 confirmed") and
+   who else plans in it ("Also planning: ETTI (10), IE (4)"); *Remove AC's
+   exams* takes the faculty out (the session stays for the others), *Delete*
+   only shows while no faculty has exams in it. A new session is created once
+   for everyone, from a calendar range (click the first day, then the last, or
+   the first day and *1/2/3 weeks*, counted from it) and a name (suggested from
+   the days, e.g. "Sesiunea de iarnă 2027"; *Rename* on the session's title
+   renames it for every faculty). Then the files: drag and drop (or
    choose) one file per series; errors per file and row, before anything is
    saved; the files already imported are listed with their exam counts. Exam
    table grouped by day, with search (accents and case ignored) and filters
@@ -70,9 +92,9 @@ sessions.
 4. **All exams** (read only, no faculty needed): every faculty's exams grouped
    by **faculty**, then **series** (natural order: CTI2 before CTI10; exams
    without a series last), then by day, interval and subject. Filters: period
-   (from today on — the default unless a session is open —, a session, or all
-   dates; once a faculty is chosen only its sessions are offered, by name),
-   faculty, specialization, year, series (listed under their faculty;
+   (from today on, all dates, or one of the university's sessions, which
+   shows every faculty's exams in it; with a session open, the screen starts
+   on it), faculty, specialization, year, series (listed under their faculty;
    each menu offers only what the menus before it leave), search (subject,
    professor, series, group, specialization, room) and status chips with
    counts. Drafts of other faculties read "Draft, not

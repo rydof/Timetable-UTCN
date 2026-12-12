@@ -263,7 +263,7 @@ export default function PeriodPicker({ value, onChange, marks = {}, today }) {
         )}
         <div className="ep-picker-presets">
           <span className="ep-picker-presets-label">
-            {presetStart ? `From ${formatShort(presetStart, false)}:` : 'Click the first day, then:'}
+            {presetStart ? `From ${formatShort(presetStart, false)}:` : 'Or, after the first day:'}
           </span>
           {[1, 2, 3].map((weeks) => (
             <button

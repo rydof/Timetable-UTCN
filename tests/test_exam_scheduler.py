@@ -604,6 +604,8 @@ def test_a_faculty_can_be_deleted_only_without_sessions(client):
     room = call(client, 'AC', '/rooms')[1]['rooms'][0]
     call(client, 'AC', f'/rooms/{room["id"]}', {'faculties': room['faculties'] + ['ARH']})
     sid = call(client, 'ARH', '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['session']['id']
+    files = [{'filename': 'arh.csv', 'content': 'disciplina;profesor;data;studenti\nIstoria arhitecturii;M. Pop;25.01.2027;40\n'}]
+    assert call(client, 'ARH', f'/sessions/{sid}/import', {'files': files})[0] == 200
     status, data = call(client, 'AC', '/faculties/ARH/delete', {})
     assert status == 409 and 'session' in data['error']
     call(client, 'ARH', f'/sessions/{sid}/delete', {})
@@ -927,3 +929,85 @@ def test_the_template_needs_nothing_twice():
     assert not {'serie', 'specializare', 'an', 'cod'} & set(header)
     rows, errors = parse_file('t.csv', TEMPLATE, *PERIOD)
     assert not errors and {r['series'] for r in rows} == {'CTI2-A'} and len(rows) == 4
+
+
+# ── Shared sessions (one per period, for every faculty) ──────────────────
+
+def test_a_shared_session_is_created_once_and_each_faculty_plans_its_own_part(client):
+    status, data = call(client, 'AC', '/periods', {'name': 'Sesiunea de iarnă 2027', 'date_from': '2027-01-25',
+                                                   'date_to': '2027-01-29'})
+    assert status == 200
+    pid = data['period']['id']
+    # The same days twice: refused, the existing one is named.
+    status, data = call(client, 'IE', '/periods', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})
+    assert status == 409 and data['period_id'] == pid and 'Sesiunea de iarnă 2027' in data['error']
+    # Opening is idempotent and gives each faculty its own part.
+    ac = call(client, 'AC', f'/periods/{pid}/open', {})[1]['session']
+    assert call(client, 'AC', f'/periods/{pid}/open', {})[1]['session']['id'] == ac['id']
+    ie = call(client, 'IE', f'/periods/{pid}/open', {})[1]['session']
+    assert ie['id'] != ac['id'] and ie['period_id'] == ac['period_id'] == pid
+    assert ac['name'] == 'Sesiunea de iarnă 2027' and ac['date_from'] == '2027-01-25'
+    assert call(client, '', f'/periods/{pid}/open', {})[0] == 400                    # a faculty is needed
+    # The old route joins the same shared session.
+    assert new_session(client, 'AC', ['ac-cti2-a.csv']) == ac['id']
+    assert new_session(client, 'IE', ['ie-an1.csv']) == ie['id']
+    # Runs, confirmations and pins stay each faculty's own.
+    call(client, 'AC', f"/sessions/{ac['id']}/run", {})
+    call(client, 'AC', f"/sessions/{ac['id']}/confirm", {})
+    ie_detail = call(client, 'IE', f"/sessions/{ie['id']}")[1]
+    assert {e['source_file'] for e in ie_detail['exams']} == {'ie-an1.csv'}
+    assert all(e['confirmed'] is None and e['assignment'] is None for e in ie_detail['exams'])
+    assert call(client, 'IE', f"/sessions/{ac['id']}")[0] == 403
+    # Renamed once, renamed for everyone.
+    status, _ = call(client, 'IE', f"/sessions/{ie['id']}/rename", {'name': 'Sesiune Iarna'})
+    assert status == 200
+    assert call(client, 'AC', f"/sessions/{ac['id']}")[1]['session']['name'] == 'Sesiune Iarna'
+    listed = call(client, 'AC', '/periods')[1]['periods']
+    [mine] = [p for p in listed if p['id'] == pid]
+    assert mine['session_id'] == ac['id'] and mine['exams'] == 6 and mine['confirmed'] > 0
+    assert {f['code'] for f in mine['faculties']} == {'AC', 'IE'}
+    # It cannot be deleted while a faculty has exams in it; each removes its own.
+    status, data = call(client, 'AC', f'/periods/{pid}/delete', {})
+    assert status == 409 and 'exam' in data['error']
+    call(client, 'AC', f"/sessions/{ac['id']}/delete", {})
+    assert call(client, 'AC', f'/periods/{pid}/delete', {})[0] == 409            # IE's exams remain
+    call(client, 'IE', f"/sessions/{ie['id']}/delete", {})
+    assert call(client, 'AC', f'/periods/{pid}/delete', {})[0] == 200
+    assert call(client, 'AC', '/periods')[1]['periods'] == []
+
+
+def test_overview_filters_by_shared_session(client):
+    ac = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    ie = new_session(client, 'IE', ['ie-an1.csv'])
+    pid = call(client, 'AC', f'/sessions/{ac}')[1]['session']['period_id']
+    assert call(client, 'IE', f'/sessions/{ie}')[1]['session']['period_id'] == pid
+    data = call(client, '', f'/overview?period={pid}')[1]
+    assert {e['faculty_code'] for e in data['exams']} == {'AC', 'IE'}
+    assert [p['id'] for p in data['periods']] == [pid]
+    other = call(client, 'AC', '/periods', {'date_from': '2027-06-14', 'date_to': '2027-07-02'})[1]['period']['id']
+    assert call(client, '', f'/overview?period={other}')[1]['exams'] == []
+    assert len(read_csv(client.get(B + f'/overview.csv?period={pid}'))) - 1 == len(data['exams'])
+
+
+def test_old_sessions_become_shared_sessions_only_when_their_days_match(tmp_path):
+    conn = sqlite3.connect(tmp_path / 'old.db')
+    conn.row_factory = sqlite3.Row
+    # A database from before shared sessions: the old table, no period_id.
+    conn.execute("""CREATE TABLE exam_sessions (id INTEGER PRIMARY KEY, faculty_code TEXT NOT NULL,
+                    date_from TEXT NOT NULL, date_to TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
+                    created_at TEXT NOT NULL, last_run TEXT, name TEXT)""")
+    conn.executemany('INSERT INTO exam_sessions (faculty_code, date_from, date_to, created_at, name) '
+                     'VALUES (?, ?, ?, ?, ?)', [
+                         ('AC', '2027-01-25', '2027-02-12', 't', None),
+                         ('IE', '2027-01-25', '2027-02-12', 't', 'Sesiunea de iarnă IE'),
+                         ('ETTI', '2027-01-26', '2027-02-12', 't', 'Iarna ETTI'),
+                         ('AC', '2027-01-25', '2027-02-12', 't', 'Al doilea AC')])
+    store.ensure_schema(conn)
+    store.ensure_schema(conn)                                             # runs on every request
+    rows = {r['id']: r['period_id'] for r in conn.execute('SELECT id, period_id FROM exam_sessions')}
+    assert rows[1] == rows[2] != rows[3]                                  # same days: one shared session
+    assert rows[4] not in (rows[1], rows[3])                              # a faculty never twice in one
+    names = {r['id']: r['name'] for r in conn.execute('SELECT id, name FROM exam_periods')}
+    assert names[rows[1]] == 'Sesiunea de iarnă IE' and names[rows[3]] == 'Iarna ETTI'
+    assert len(names) == 3
+    assert store.get_session(conn, 2)['name'] == 'Sesiunea de iarnă IE'

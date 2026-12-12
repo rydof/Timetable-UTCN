@@ -30,93 +30,144 @@ import {
 
 const PHASE_LABEL = { past: 'Past', current: 'In progress', upcoming: 'Upcoming' }
 
-function SessionPicker({ call, faculty, setSessionId, config }) {
-  const [sessions, setSessions] = useState(null)
+// The university's exam sessions ("Sesiunea de iarnă 2027"): the same name
+// and days for every faculty. Each faculty plans its own exams in them.
+function SessionPicker({ call, faculty, setSessionId }) {
+  const [list, setList] = useState(null)
   const [period, setPeriod] = useState({ from: '', to: '' })
   const [name, setName] = useState('')
   const [nameTouched, setNameTouched] = useState(false)
-  const [error, setError] = useState('')
-  const suggested = suggestSessionName(faculty, period.from, period.to)
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const suggested = suggestSessionName(period.from, period.to)
   const nameValue = nameTouched ? name : suggested
-  const [creating, setCreating] = useState(false)
-  const facultyName = config?.faculties.find((f) => f.code === faculty)?.name
 
   useEffect(() => {
-    setSessions(null)
-    call('/sessions').then((res) => res.ok && setSessions(res.data.sessions))
+    setList(null)
+    call('/periods').then((res) => res.ok && setList(res.data.periods))
   }, [call, faculty])
 
-  async function remove(s) {
+  async function open(p) {
+    setBusy(true)
+    const res = await call(`/periods/${p.id}/open`, {})
+    setBusy(false)
+    if (res.ok) setSessionId(res.data.session.id)
+    else setError({ text: res.data?.error || 'The session could not be opened.' })
+  }
+
+  async function removeMine(p) {
     const ok = await ask({
-      title: `Delete ${sessionTitle(s)}?`,
+      title: `Remove ${faculty}'s exams from ${sessionTitle(p)}?`,
       body: [
-        `Its ${plural(s.exams, 'exam')} are deleted with it.`,
-        ...(s.confirmed ? [`Its ${plural(s.confirmed, 'confirmed room')} will be released for the other faculties.`] : []),
-        'This cannot be undone.'
+        `${faculty}'s ${plural(p.exams, 'exam')} are deleted, with what was fixed for them.`,
+        ...(p.confirmed ? [`${faculty}'s ${plural(p.confirmed, 'confirmed room')} will be released for the other faculties.`] : []),
+        'The session stays for the other faculties. This cannot be undone.'
       ],
+      confirm: `Remove ${faculty}'s exams`,
+      tone: 'danger'
+    })
+    if (!ok) return
+    const res = await call(`/sessions/${p.session_id}/delete`, {})
+    if (res.ok) {
+      setList(res.data.periods)
+      setError(null)
+    } else setError({ text: res.data?.error || 'The exams could not be removed.' })
+  }
+
+  async function removeSession(p) {
+    const ok = await ask({
+      title: `Delete ${sessionTitle(p)}?`,
+      body: 'No faculty has exams in it yet. It disappears for every faculty.',
       confirm: 'Delete the session',
       tone: 'danger'
     })
     if (!ok) return
-    const res = await call(`/sessions/${s.id}/delete`, {})
+    const res = await call(`/periods/${p.id}/delete`, {})
     if (res.ok) {
-      setSessions(res.data.sessions)
-      setError('')
-    } else setError(res.data?.error || 'The session could not be deleted.')
+      setList(res.data.periods)
+      setError(null)
+    } else setError({ text: res.data?.error || 'The session could not be deleted.' })
   }
 
   async function create() {
-    setCreating(true)
-    const res = await call('/sessions', { date_from: period.from, date_to: period.to, name: nameValue })
-    setCreating(false)
-    if (res.ok) setSessionId(res.data.session.id)
-    else setError(res.data?.error || 'The session could not be created.')
+    setBusy(true)
+    const res = await call('/periods', { date_from: period.from, date_to: period.to, name: nameValue })
+    if (res.ok) {
+      const opened = await call(`/periods/${res.data.period.id}/open`, {})
+      setBusy(false)
+      if (opened.ok) setSessionId(opened.data.session.id)
+      else setList(res.data.periods)
+      return
+    }
+    setBusy(false)
+    const same = res.status === 409 && (list || []).find((p) => p.id === res.data?.period_id)
+    setError({ text: res.data?.error || 'The session could not be created.', open: same || null })
   }
 
   return (
     <div className="ep-grid-2">
       <div className="ep-card">
         <div>
-          <h3>Sessions of {faculty}</h3>
-          {facultyName && <p className="ep-hint">{facultyName}</p>}
+          <h3>Exam sessions</h3>
+          <p className="ep-hint">The same for every faculty: open one to plan the exams of {faculty}.</p>
         </div>
-        {!sessions ? (
+        {!list ? (
           <p className="ep-hint">Loading…</p>
-        ) : sessions.length === 0 ? (
+        ) : list.length === 0 ? (
           <div className="ep-empty ep-empty-inline">
             <p>
               <strong>No sessions yet.</strong>
             </p>
             <p className="ep-hint">
-              A session is one exam period (for example the winter session). Choose its first and
-              last day on the right to create it.
+              A session is one exam period of the university, for example the winter session. Create it
+              once on the right; every faculty then finds it here.
             </p>
           </div>
         ) : (
           <ul className="ep-session-list">
-            {sessions.map((s) => {
-              const phase = sessionPhase(s)
+            {list.map((p) => {
+              const phase = sessionPhase(p)
+              const others = p.faculties.filter((f) => f.code !== faculty)
               return (
-                <li key={s.id} className={`ep-session-item ${phase}`}>
-                  <button type="button" className="ep-session-open" onClick={() => setSessionId(s.id)}>
+                <li key={p.id} className={`ep-session-item ${phase}`}>
+                  <button type="button" className="ep-session-open" disabled={busy} onClick={() => open(p)}>
                     <span className="ep-session-period">
-                      {sessionTitle(s)}
+                      {sessionTitle(p)}
                       <span className={`ep-phase ${phase}`}>{PHASE_LABEL[phase]}</span>
                     </span>
                     <span className="ep-hint">
-                      {s.name ? `${periodText(s.date_from, s.date_to)} · ` : ''}
-                      {s.exams ? plural(s.exams, 'exam') : 'No exams yet'}
-                      {s.confirmed ? ` · ${s.confirmed} confirmed` : ''}
+                      {p.name ? `${periodText(p.date_from, p.date_to)} · ` : ''}
+                      {p.exams
+                        ? `${faculty}: ${plural(p.exams, 'exam')}${p.confirmed ? `, ${p.confirmed} confirmed` : ''}`
+                        : `${faculty}: no exams yet`}
                     </span>
+                    {others.length > 0 && (
+                      <span className="ep-hint ep-session-others">
+                        Also planning: {others.map((f) => `${f.code} (${f.exams})`).join(', ')}
+                      </span>
+                    )}
                   </button>
-                  <button
-                    type="button"
-                    className="ep-link ep-danger-link"
-                    onClick={() => remove(s)}
-                    aria-label={`Delete the session ${sessionTitle(s)}`}
-                  >
-                    Delete
-                  </button>
+                  {p.exams > 0 ? (
+                    <button
+                      type="button"
+                      className="ep-link ep-danger-link"
+                      onClick={() => removeMine(p)}
+                      aria-label={`Remove ${faculty}'s exams from ${sessionTitle(p)}`}
+                    >
+                      Remove {faculty}'s exams
+                    </button>
+                  ) : (
+                    p.faculties.length === 0 && (
+                      <button
+                        type="button"
+                        className="ep-link ep-danger-link"
+                        onClick={() => removeSession(p)}
+                        aria-label={`Delete the session ${sessionTitle(p)}`}
+                      >
+                        Delete
+                      </button>
+                    )
+                  )}
                 </li>
               )
             })}
@@ -125,33 +176,39 @@ function SessionPicker({ call, faculty, setSessionId, config }) {
       </div>
       <div className="ep-card">
         <h3>New session</h3>
+        <p className="ep-hint">Created once for the whole university: every faculty finds it in its list.</p>
         <PeriodPicker value={period} onChange={setPeriod} />
         <label className="ep-field ep-session-name">
           <span>Name</span>
           <input
             value={nameValue}
             maxLength={80}
-            placeholder="e.g. Sesiunea de iarnă AC 2027"
+            placeholder="e.g. Sesiunea de iarnă 2027"
             onChange={(e) => {
               setNameTouched(true)
               setName(e.target.value)
             }}
             aria-label="Session name"
           />
-          <span className="ep-hint">Shown in the list of sessions; you can rename it later.</span>
+          <span className="ep-hint">The same name for every faculty; it can be renamed later.</span>
         </label>
         {error && (
           <p className="ep-banner error" role="alert">
-            {error}
+            {error.text}
+            {error.open && (
+              <button type="button" className="ep-link" onClick={() => open(error.open)}>
+                Open it
+              </button>
+            )}
           </p>
         )}
         <button
           type="button"
           className="btn primary ep-wide"
-          disabled={!period.from || !period.to || creating}
+          disabled={!period.from || !period.to || busy}
           onClick={create}
         >
-          {creating
+          {busy
             ? 'Creating…'
             : period.from && period.to
               ? `Create the session ${periodText(period.from, period.to)}`

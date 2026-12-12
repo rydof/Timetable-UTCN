@@ -63,7 +63,7 @@ describe('Period picker', () => {
     expect(presetRange('2027-01-27', 3)).toEqual({ from: '2027-01-27', to: '2027-02-16' })     // Wed + 3 weeks
     expect(presetRange('2027-01-29', 2)).toEqual({ from: '2027-01-29', to: '2027-02-11' })     // Fri: ends Thu
     const onChange = setup({ from: '', to: '' })
-    expect(screen.getByText('Click the first day, then:')).toBeTruthy()
+    expect(screen.getByText('Or, after the first day:')).toBeTruthy()
     expect(screen.getByText('3 weeks').disabled).toBe(true)
     fireEvent.click(day('Wed 3 Feb 2027'))                // the first click only marks the start
     expect(screen.getByText('From Wed 3 Feb:')).toBeTruthy()

@@ -59,7 +59,9 @@ function SessionName({ session, call, setDetail }) {
             {error}
           </span>
         )}
-        <span className="ep-hint ep-rename-hint">Leave it empty to show the period.</span>
+        <span className="ep-hint ep-rename-hint">
+          The same name for every faculty. Leave it empty to show the days.
+        </span>
       </form>
     )
   return (
@@ -134,11 +136,11 @@ export default function SessionBar({ detail, setSessionId, setView, actions, cal
     <div className="ep-session-head">
       <div className="ep-session-bar">
         <div className="ep-session-title">
-          <span className="ep-overline">Session of {session.faculty_code}</span>
+          <span className="ep-overline">Exams of {session.faculty_code} in the session</span>
           <SessionName key={session.id} session={session} call={call} setDetail={setDetail} />
           <span className={`ep-phase ${phase}`}>{PHASE_LABEL[phase]}</span>
           <button type="button" className="ep-link" onClick={() => setSessionId(null)}>
-            ← All sessions of {session.faculty_code}
+            ← All sessions
           </button>
         </div>
         {actions && <div className="ep-actions">{actions}</div>}

@@ -30,33 +30,21 @@ const NO_YEAR = '-' // the server's token for "no year given"
 const yearOf = (exam) => (exam.year ? String(exam.year).trim() : '') || NO_YEAR
 const yearText = (value) => (value === NO_YEAR ? 'No year given' : `Year ${value}`)
 
-function periodRange(key, today) {
+// The period menu: from today on, all dates, or a session of the university
+// ("p:3", shared by every faculty: choosing it shows every faculty's exams
+// in it, unless the Faculty menu narrows them).
+const SESSION = 'p:'
+
+function periodRange(key, today, session) {
   if (key === ALL) return {}
-  if (key === UPCOMING) return { from: today }
-  const [from, to] = key.split('|')
-  return { from, to }
+  if (key === UPCOMING || !session) return { from: today }
+  return { from: session.date_from, to: session.date_to }
 }
 
-// One option per distinct session period, with the faculties that use it.
-function periodOptions(sessions) {
-  const periods = new Map()
-  for (const s of sessions || []) {
-    const key = `${s.date_from}|${s.date_to}`
-    if (!periods.has(key))
-      periods.set(key, { key, from: s.date_from, to: s.date_to, faculties: new Set(), names: [] })
-    periods.get(key).faculties.add(s.faculty_code)
-    if (s.name) periods.get(key).names.push(s.name)
-  }
-  return [...periods.values()].sort((a, b) => b.from.localeCompare(a.from))
-}
-
-// "Sesiunea de iarnă AC · 25 – 29 Jan 2027" for one named session, else the
-// period and the faculties that use it.
-function periodLabel(p) {
-  const when = periodText(p.from, p.to)
-  const codes = [...p.faculties].sort()
-  if (codes.length === 1 && p.names.length === 1) return `${p.names[0]} · ${when}`
-  return `${when} · ${codes.join(', ')}`
+// "Sesiunea de iarnă AC 2027 · Mon 25 Jan – Fri 29 Jan 2027", or the dates alone.
+function sessionLabel(s) {
+  const when = periodText(s.date_from, s.date_to)
+  return s.name ? `${s.name} · ${when}` : when
 }
 
 function countsText(counts) {
@@ -146,8 +134,9 @@ function SeriesTable({ series }) {
 export default function OverviewView({ call, detail, faculty, onOpenFaculty, today: todayProp }) {
   const today = todayProp || todayIso()
   const openSession = detail?.session
+  // With a session open, start on it.
   const [period, setPeriod] = useState(() =>
-    openSession ? `${openSession.date_from}|${openSession.date_to}` : UPCOMING
+    openSession?.period_id ? SESSION + openSession.period_id : UPCOMING
   )
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
@@ -159,10 +148,20 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState({})
 
-  const range = periodRange(period, today)
+  // Every session of the university, the open one included before the list loads.
+  const allSessions = useMemo(() => {
+    const list = [...(data?.periods || [])]
+    if (openSession?.period_id && !list.some((x) => x.id === openSession.period_id))
+      list.push({ ...openSession, id: openSession.period_id })
+    return list.sort((x, y) => y.date_from.localeCompare(x.date_from))
+  }, [data, openSession])
+  const chosenSession = period.startsWith(SESSION)
+    ? allSessions.find((x) => SESSION + x.id === period) || null
+    : null
+  const range = periodRange(period, today, chosenSession)
   const qs = new URLSearchParams()
-  if (range.from) qs.set('from', range.from)
-  if (range.to) qs.set('to', range.to)
+  if (chosenSession) qs.set('period', String(chosenSession.id))
+  else if (range.from) qs.set('from', range.from)
   const queryString = qs.toString()
 
   useEffect(() => {
@@ -179,10 +178,6 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   }, [call, queryString])
 
   const exams = data?.exams || []
-  // The sessions of the faculty shown (every faculty's when none is chosen):
-  // looking at AC's exams never offers ETTI's session dates.
-  const sessionsShown = (data?.sessions || []).filter((s) => !onlyFaculty || s.faculty_code === onlyFaculty)
-  const periods = useMemo(() => periodOptions(sessionsShown), [data, onlyFaculty]) // eslint-disable-line react-hooks/exhaustive-deps
   // Each menu offers what the menus before it leave: faculty, then
   // specialization, then series. A choice no longer offered counts as "all".
   const inFaculty = exams.filter((e) => !onlyFaculty || e.faculty_code === onlyFaculty)
@@ -231,7 +226,9 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
       ? 'All dates'
       : period === UPCOMING
         ? `From ${formatDay(today)} ${today.slice(0, 4)} on`
-        : periodText(range.from, range.to)
+        : chosenSession
+          ? sessionLabel(chosenSession)
+          : periodText(range.from, range.to)
 
   return (
     <div className="ep-stack ep-overview">
@@ -245,12 +242,6 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
                 const code = e.target.value
                 setOnlyFaculty(code)
                 setSeriesFilter('') // series names belong to one faculty
-                // A session period of another faculty does not follow.
-                const own = (data?.sessions || []).some(
-                  (s) => (!code || s.faculty_code === code) && `${s.date_from}|${s.date_to}` === period
-                )
-                if (period !== UPCOMING && period !== ALL && !own && !(openSession && openSession.faculty_code === code))
-                  setPeriod(UPCOMING)
               }}
               aria-label="Faculty filter"
             >
@@ -263,20 +254,19 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
             </select>
           </label>
           <label className="ep-field">
-            <span>{onlyFaculty ? `Session of ${onlyFaculty}` : 'Period'}</span>
+            <span>Period</span>
             <select value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period">
               <option value={UPCOMING}>From today on</option>
-              {periods.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {periodLabel(p)}
-                </option>
-              ))}
-              {/* An open session's period stays selectable even before anything is imported. */}
-              {period !== UPCOMING && period !== ALL && !periods.some((p) => p.key === period) &&
-                (!onlyFaculty || openSession?.faculty_code === onlyFaculty) && (
-                <option value={period}>{periodText(range.from, range.to)}</option>
-              )}
               <option value={ALL}>All dates</option>
+              {allSessions.length > 0 && (
+                <optgroup label="Sessions">
+                  {allSessions.map((x) => (
+                    <option key={x.id} value={SESSION + x.id}>
+                      {sessionLabel(x)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           <label className="ep-field">

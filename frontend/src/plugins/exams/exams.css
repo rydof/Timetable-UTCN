@@ -1942,3 +1942,8 @@ a.ep-chip {
   font-weight: 500;
   color: var(--text-dim);
 }
+
+.ep-session-others {
+  display: block;
+  margin-top: 2px;
+}

@@ -29,6 +29,12 @@ SCHEMA = (
         faculty_code TEXT NOT NULL, room_id INTEGER NOT NULL,
         PRIMARY KEY (faculty_code, room_id))""",
     """CREATE TABLE IF NOT EXISTS exam_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
+    # A session of the university ("Sesiunea de iarnă 2027"): the same name
+    # and days for every faculty. Each faculty plans its exams in its own part
+    # of it (exam_sessions), created when the faculty first opens it.
+    """CREATE TABLE IF NOT EXISTS exam_periods (
+        id INTEGER PRIMARY KEY, name TEXT, date_from TEXT NOT NULL, date_to TEXT NOT NULL,
+        created_at TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS exam_sessions (
         id INTEGER PRIMARY KEY, faculty_code TEXT NOT NULL, date_from TEXT NOT NULL,
         date_to TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created_at TEXT NOT NULL,
@@ -66,11 +72,38 @@ def ensure_schema(conn):
     # Columns added after the first release, for databases made before them.
     for table, column, ddl in (('exam_exams', 'series', 'series TEXT'),
                                ('exam_rooms', 'blocked', 'blocked INTEGER NOT NULL DEFAULT 0'),
-                               ('exam_sessions', 'name', 'name TEXT')):
+                               ('exam_sessions', 'name', 'name TEXT'),
+                               ('exam_sessions', 'period_id', 'period_id INTEGER')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {ddl}')
+    _link_sessions_to_periods(conn)
+    conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_sessions_period '
+                 'ON exam_sessions(period_id, faculty_code)')
     if not conn.execute('SELECT 1 FROM exam_faculties LIMIT 1').fetchone():
         conn.executemany('INSERT INTO exam_faculties (code, name) VALUES (?, ?)', DEFAULT_FACULTIES)
+
+
+def _link_sessions_to_periods(conn):
+    """Sessions made before shared sessions existed: those of different
+    faculties with exactly the same days become one shared session (named
+    after the first that had a name); different days are never merged."""
+    rows = conn.execute('SELECT id, faculty_code, name, date_from, date_to, created_at FROM exam_sessions '
+                        'WHERE period_id IS NULL ORDER BY id').fetchall()
+    for row in rows:
+        period = conn.execute("""SELECT id, name FROM exam_periods p WHERE date_from = ? AND date_to = ?
+                                  AND NOT EXISTS (SELECT 1 FROM exam_sessions s
+                                                  WHERE s.period_id = p.id AND s.faculty_code = ?)
+                                  ORDER BY id LIMIT 1""",
+                              (row['date_from'], row['date_to'], row['faculty_code'])).fetchone()
+        if period is None:
+            period_id = conn.execute('INSERT INTO exam_periods (name, date_from, date_to, created_at) '
+                                     'VALUES (?, ?, ?, ?)',
+                                     (row['name'], row['date_from'], row['date_to'], row['created_at'])).lastrowid
+        else:
+            period_id = period['id']
+            if not period['name'] and row['name']:
+                conn.execute('UPDATE exam_periods SET name = ? WHERE id = ?', (row['name'], period_id))
+        conn.execute('UPDATE exam_sessions SET period_id = ? WHERE id = ?', (period_id, row['id']))
 
 
 def _now():
@@ -94,12 +127,13 @@ def delete_faculty(conn, code):
     """
     if not faculty_exists(conn, code):
         raise KeyError(code)
-    count = conn.execute('SELECT COUNT(*) FROM exam_sessions WHERE faculty_code = ?', (code,)).fetchone()[0]
+    count = conn.execute('SELECT COUNT(DISTINCT s.id) FROM exam_sessions s JOIN exam_exams e ON e.session_id = s.id '
+                         'WHERE s.faculty_code = ?', (code,)).fetchone()[0]
     if count:
-        raise ValueError(f'{code} still has {count} session(s). Delete them first.')
+        raise ValueError(f'{code} still has exams in {count} session(s). Remove them first.')
     if conn.execute('SELECT COUNT(*) FROM exam_faculties').fetchone()[0] <= 1:
         raise ValueError('Keep at least one faculty.')
-    for table in ('exam_faculty_rooms', 'exam_favorites'):
+    for table in ('exam_faculty_rooms', 'exam_favorites', 'exam_sessions'):   # its sessions are empty
         conn.execute(f'DELETE FROM {table} WHERE faculty_code = ?', (code,))
     conn.execute('DELETE FROM exam_faculties WHERE code = ?', (code,))
 
@@ -210,13 +244,18 @@ def get_slots(conn):
 
 # ── Sessions and exams ───────────────────────────────────────────────────
 
+_SESSION_COLUMNS = """s.id, s.faculty_code, s.period_id, p.name, p.date_from, p.date_to, s.status,
+                      s.created_at, s.last_run"""
+
+
 def sessions(conn, faculty):
-    rows = conn.execute("""SELECT s.id, s.faculty_code, s.name, s.date_from, s.date_to, s.status, s.created_at,
+    """The faculty's parts of shared sessions, newest first."""
+    rows = conn.execute(f"""SELECT {_SESSION_COLUMNS},
                                   (SELECT COUNT(*) FROM exam_exams e WHERE e.session_id = s.id) AS exams,
                                   (SELECT COUNT(*) FROM exam_bookings b JOIN exam_exams e ON e.id = b.exam_id
                                    WHERE e.session_id = s.id) AS confirmed
-                           FROM exam_sessions s WHERE s.faculty_code = ? ORDER BY s.date_from DESC""",
-                        (faculty,))
+                           FROM exam_sessions s JOIN exam_periods p ON p.id = s.period_id
+                           WHERE s.faculty_code = ? ORDER BY p.date_from DESC""", (faculty,))
     return [dict(r) for r in rows]
 
 
@@ -229,23 +268,101 @@ def clean_session_name(text):
     return name or None
 
 
+# ── Shared sessions (the same for every faculty) ─────────────────────────
+
+def periods(conn, faculty=None):
+    """Every shared session, newest first, with the faculties that have
+    exams in it and, for ``faculty``, its own part (session_id, counts)."""
+    result = []
+    for row in conn.execute('SELECT id, name, date_from, date_to, created_at FROM exam_periods '
+                            'ORDER BY date_from DESC, id DESC').fetchall():
+        period = dict(row)
+        parts = conn.execute("""SELECT s.id, s.faculty_code,
+                                       (SELECT COUNT(*) FROM exam_exams e WHERE e.session_id = s.id) AS exams,
+                                       (SELECT COUNT(*) FROM exam_bookings b JOIN exam_exams e ON e.id = b.exam_id
+                                        WHERE e.session_id = s.id) AS confirmed
+                                FROM exam_sessions s WHERE s.period_id = ? ORDER BY s.faculty_code""",
+                             (row['id'],)).fetchall()
+        period['faculties'] = [{'code': p['faculty_code'], 'exams': p['exams'], 'confirmed': p['confirmed']}
+                               for p in parts if p['exams']]
+        mine = next((p for p in parts if p['faculty_code'] == faculty), None)
+        period['session_id'] = mine['id'] if mine else None
+        period['exams'] = mine['exams'] if mine else 0
+        period['confirmed'] = mine['confirmed'] if mine else 0
+        result.append(period)
+    return result
+
+
+def get_period(conn, period_id):
+    row = conn.execute('SELECT * FROM exam_periods WHERE id = ?', (period_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def create_period(conn, date_from, date_to, name=None):
+    return conn.execute('INSERT INTO exam_periods (name, date_from, date_to, created_at) VALUES (?, ?, ?, ?)',
+                        (clean_session_name(name), date_from, date_to, _now())).lastrowid
+
+
+def period_with_dates(conn, date_from, date_to):
+    row = conn.execute('SELECT id FROM exam_periods WHERE date_from = ? AND date_to = ? ORDER BY id LIMIT 1',
+                       (date_from, date_to)).fetchone()
+    return row['id'] if row else None
+
+
+def rename_period(conn, period_id, name):
+    conn.execute('UPDATE exam_periods SET name = ? WHERE id = ?', (clean_session_name(name), period_id))
+
+
+def period_exam_count(conn, period_id):
+    return conn.execute('SELECT COUNT(*) FROM exam_exams e JOIN exam_sessions s ON s.id = e.session_id '
+                        'WHERE s.period_id = ?', (period_id,)).fetchone()[0]
+
+
+def delete_period(conn, period_id):
+    """Delete a shared session no faculty has exams in (with its empty parts)."""
+    conn.execute('DELETE FROM exam_sessions WHERE period_id = ?', (period_id,))
+    conn.execute('DELETE FROM exam_periods WHERE id = ?', (period_id,))
+
+
+def open_period(conn, period_id, faculty):
+    """The faculty's part of the shared session (made on first use): its id."""
+    row = conn.execute('SELECT id FROM exam_sessions WHERE period_id = ? AND faculty_code = ?',
+                       (period_id, faculty)).fetchone()
+    if row:
+        return row['id']
+    period = get_period(conn, period_id)
+    return conn.execute('INSERT INTO exam_sessions (faculty_code, period_id, date_from, date_to, created_at) '
+                        'VALUES (?, ?, ?, ?, ?)',
+                        (faculty, period_id, period['date_from'], period['date_to'], _now())).lastrowid
+
+
 def create_session(conn, faculty, date_from, date_to, name=None):
-    cur = conn.execute('INSERT INTO exam_sessions (faculty_code, name, date_from, date_to, created_at) '
-                       'VALUES (?, ?, ?, ?, ?)', (faculty, clean_session_name(name), date_from, date_to, _now()))
-    return cur.lastrowid
+    """The faculty's part of the shared session with exactly these days,
+    made if none has them yet (a name given names a new or unnamed one)."""
+    period_id = period_with_dates(conn, date_from, date_to)
+    if period_id is None:
+        period_id = create_period(conn, date_from, date_to, name)
+    elif clean_session_name(name) and not get_period(conn, period_id)['name']:
+        rename_period(conn, period_id, name)
+    return open_period(conn, period_id, faculty)
 
 
 def rename_session(conn, session_id, name):
-    conn.execute('UPDATE exam_sessions SET name = ? WHERE id = ?', (clean_session_name(name), session_id))
+    """Renames the shared session: the same name for every faculty."""
+    conn.execute('UPDATE exam_periods SET name = ? WHERE id = (SELECT period_id FROM exam_sessions WHERE id = ?)',
+                 (clean_session_name(name), session_id))
 
 
 def get_session(conn, session_id):
-    row = conn.execute('SELECT * FROM exam_sessions WHERE id = ?', (session_id,)).fetchone()
+    """The faculty's part, with the shared session's name and days."""
+    row = conn.execute(f'SELECT {_SESSION_COLUMNS} FROM exam_sessions s JOIN exam_periods p ON p.id = s.period_id '
+                       'WHERE s.id = ?', (session_id,)).fetchone()
     return dict(row) if row else None
 
 
 def delete_session(conn, session_id):
-    """Delete a session with its exams; their confirmed rooms are released."""
+    """Remove the faculty's exams from the shared session (their confirmed
+    rooms are released); the shared session stays for the other faculties."""
     for (exam_id,) in conn.execute('SELECT id FROM exam_exams WHERE session_id = ?', (session_id,)).fetchall():
         delete_exam(conn, exam_id)
     conn.execute('DELETE FROM exam_sessions WHERE id = ?', (session_id,))
@@ -389,10 +506,11 @@ NO_SERIES = '(no series)'
 
 
 def all_sessions(conn):
-    """Every faculty's sessions, newest first: the periods the overview offers."""
-    rows = conn.execute("""SELECT s.id, s.faculty_code, s.name, s.date_from, s.date_to,
+    """Every faculty's part of every shared session, newest first."""
+    rows = conn.execute("""SELECT s.id, s.faculty_code, s.period_id, p.name, p.date_from, p.date_to,
                                   (SELECT COUNT(*) FROM exam_exams e WHERE e.session_id = s.id) AS exams
-                           FROM exam_sessions s ORDER BY s.date_from DESC, s.faculty_code""")
+                           FROM exam_sessions s JOIN exam_periods p ON p.id = s.period_id
+                           ORDER BY p.date_from DESC, s.faculty_code""")
     return [dict(r) for r in rows]
 
 
@@ -403,7 +521,7 @@ def _series_sort_key(text):
     return (0, [(0, int(p), '') if p.isdigit() else (1, 0, p) for p in re.split(r'(\d+)', norm(text)) if p])
 
 
-def overview(conn, date_from=None, date_to=None, faculty=None):
+def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None):
     """Every exam of every faculty, with where it stands, sorted by faculty,
     series, day, interval and subject.
 
@@ -413,7 +531,8 @@ def overview(conn, date_from=None, date_to=None, faculty=None):
     """
     query = """SELECT e.id, e.subject, e.professor, e.series, e.groups_json, e.students, e.spacing,
                       e.duration, e.date, e.specialization, e.year, s.faculty_code, s.id AS session_id,
-                      s.name AS session_name,
+                      (SELECT name FROM exam_periods WHERE id = s.period_id) AS session_name,
+                      s.period_id,
                       s.last_run, b.slot AS b_slot, b.room_id AS b_room, a.slot AS a_slot, a.room_id AS a_room
                FROM exam_exams e JOIN exam_sessions s ON s.id = e.session_id
                LEFT JOIN exam_bookings b ON b.exam_id = e.id AND b.date = e.date
@@ -428,6 +547,9 @@ def overview(conn, date_from=None, date_to=None, faculty=None):
     if faculty:
         query += ' AND s.faculty_code = ?'
         params.append(faculty)
+    if period_id:
+        query += ' AND s.period_id = ?'
+        params.append(period_id)
     room_by_id = {r['id']: r for r in rooms(conn)}
     names = {f['code']: f['name'] for f in faculties(conn)}
     runs = {}
@@ -447,7 +569,7 @@ def overview(conn, date_from=None, date_to=None, faculty=None):
         result.append({
             'id': row['id'], 'faculty_code': row['faculty_code'],
             'faculty_name': names.get(row['faculty_code'], row['faculty_code']),
-            'session_id': row['session_id'], 'session_name': row['session_name'],
+            'session_id': row['session_id'], 'session_name': row['session_name'], 'period_id': row['period_id'],
             'series': (row['series'] or '').strip() or NO_SERIES,
             'subject': row['subject'], 'professor': row['professor'],
             'groups': json.loads(row['groups_json']), 'students': row['students'],

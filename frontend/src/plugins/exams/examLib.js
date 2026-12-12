@@ -118,8 +118,8 @@ export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many
 // A session's title: the name the secretary gave it, or its period.
 export const sessionTitle = (session) => session.name || periodText(session.date_from, session.date_to)
 
-// A name to start from when creating a session: "Sesiunea de iarnă AC 2027".
-export function suggestSessionName(faculty, from, to) {
+// A name to start from when creating a session: "Sesiunea de iarnă 2027".
+export function suggestSessionName(from, to) {
   if (!from) return ''
   const month = Number(from.slice(5, 7))
   const kind =
@@ -130,7 +130,7 @@ export function suggestSessionName(faculty, from, to) {
         : month === 8 || month === 9
           ? 'Sesiunea de restanțe'
           : 'Sesiunea'
-  return [kind, faculty, (to || from).slice(0, 4)].filter(Boolean).join(' ')
+  return `${kind} ${(to || from).slice(0, 4)}`
 }
 
 // Today as YYYY-MM-DD in local time.

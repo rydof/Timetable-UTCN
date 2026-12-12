@@ -202,7 +202,103 @@ def room_faculty(room_id):
         return jsonify(room=store.rooms(conn, ids=[room_id])[0])
 
 
-# ── Sessions ─────────────────────────────────────────────────────────────
+# ── Shared sessions: one name and period for every faculty ───────────────
+#
+# TODO(admin-only): today any signed-in secretary may create, rename or
+# delete a shared session; with Microsoft 365 login (design §14) this can be
+# limited to the university administration.
+
+def _period_dates(body):
+    """(start, end, error) from date_from/date_to."""
+    start, end = parse_period(body.get('date_from')), parse_period(body.get('date_to'))
+    if not start or not end or end < start:
+        return None, None, _error('Choose the first and last day of the session.')
+    if (end - start).days + 1 > MAX_SESSION_DAYS:
+        return None, None, _error(f'A session may last at most {MAX_SESSION_DAYS} days.')
+    return start, end, None
+
+
+def _name_or_error(body):
+    name = body.get('name')
+    if name is not None and not isinstance(name, str):
+        return None, _error('The name must be text.')
+    return name, None
+
+
+def _period_or_error(conn, period_id):
+    period = store.get_period(conn, period_id)
+    return (period, None) if period else (None, _error('Session not found.', 404))
+
+
+@blueprint.get('/periods')
+def list_periods():
+    """Every shared session, with the current faculty's part when one is chosen."""
+    with _db() as conn:
+        return jsonify(periods=store.periods(conn, current_faculty(conn)))
+
+
+@blueprint.post('/periods')
+def create_period():
+    body = _body()
+    start, end, error = _period_dates(body)
+    name, name_error = _name_or_error(body)
+    if error or name_error:
+        return error or name_error
+    with _db() as conn:
+        same = store.period_with_dates(conn, start.isoformat(), end.isoformat())
+        if same:
+            existing = store.get_period(conn, same)
+            return _error(f'"{existing["name"] or "A session"}" already has these days: open it instead.',
+                          409, period_id=same)
+        period_id = store.create_period(conn, start.isoformat(), end.isoformat(), name)
+        return jsonify(period=store.get_period(conn, period_id),
+                       periods=store.periods(conn, current_faculty(conn)))
+
+
+@blueprint.post('/periods/<int:period_id>/rename')
+def rename_period(period_id):
+    name, error = _name_or_error(_body())
+    if error:
+        return error
+    with _db() as conn:
+        _, error = _period_or_error(conn, period_id)
+        if error:
+            return error
+        store.rename_period(conn, period_id, name)
+        return jsonify(period=store.get_period(conn, period_id),
+                       periods=store.periods(conn, current_faculty(conn)))
+
+
+@blueprint.post('/periods/<int:period_id>/delete')
+def delete_period(period_id):
+    """Only a session no faculty has exams in: it is the others' too."""
+    with _db() as conn:
+        _, error = _period_or_error(conn, period_id)
+        if error:
+            return error
+        count = store.period_exam_count(conn, period_id)
+        if count:
+            return _error(f'Faculties still have {count} exam(s) in this session. Each faculty removes its '
+                          'own exams first.', 409)
+        store.delete_period(conn, period_id)
+        return jsonify(periods=store.periods(conn, current_faculty(conn)))
+
+
+@blueprint.post('/periods/<int:period_id>/open')
+def open_period(period_id):
+    """The current faculty's part of the shared session, made on first use."""
+    with _db() as conn:
+        faculty = current_faculty(conn)
+        if not faculty:
+            return _error('Choose your faculty first.', 400)
+        _, error = _period_or_error(conn, period_id)
+        if error:
+            return error
+        session_id = store.open_period(conn, period_id, faculty)
+        return jsonify(session=_session_info(store.get_session(conn, session_id)))
+
+
+# ── A faculty's part of a shared session ─────────────────────────────────
 
 @blueprint.get('/sessions')
 def list_sessions():
@@ -215,23 +311,22 @@ def list_sessions():
 
 @blueprint.post('/sessions')
 def create_session():
+    """Open the shared session with exactly these days (made if none has them)."""
     body = _body()
-    start, end = parse_period(body.get('date_from')), parse_period(body.get('date_to'))
-    if not start or not end or end < start:
-        return _error('Choose the first and last day of the session.')
-    if (end - start).days + 1 > MAX_SESSION_DAYS:
-        return _error(f'A session may last at most {MAX_SESSION_DAYS} days.')
+    start, end, error = _period_dates(body)
+    if error:
+        return error
     with _db() as conn:
         faculty = current_faculty(conn)
         if not faculty:
             return _error('Choose your faculty first.', 400)
         session_id = store.create_session(conn, faculty, start.isoformat(), end.isoformat(), body.get('name'))
-        return jsonify(session=store.get_session(conn, session_id))
+        return jsonify(session=_session_info(store.get_session(conn, session_id)))
 
 
 @blueprint.post('/sessions/<int:session_id>/rename')
 def rename_session(session_id):
-    """Give the session a name ("Sesiune de iarna AC"); empty shows the period."""
+    """Rename the shared session (for every faculty); empty shows the period."""
     name = _body().get('name')
     if name is not None and not isinstance(name, str):
         return _error('The name must be text.')
@@ -250,7 +345,8 @@ def delete_session(session_id):
         if error:
             return error
         store.delete_session(conn, session_id)
-        return jsonify(sessions=store.sessions(conn, session['faculty_code']))
+        return jsonify(sessions=store.sessions(conn, session['faculty_code']),
+                       periods=store.periods(conn, session['faculty_code']))
 
 
 def short_room_name(room):
@@ -285,7 +381,7 @@ def _pin_conflict(conn, session, exam, slot, room_id):
 
 
 def _session_info(session):
-    return {k: session[k] for k in ('id', 'faculty_code', 'name', 'date_from', 'date_to', 'created_at')}
+    return {k: session[k] for k in ('id', 'faculty_code', 'period_id', 'name', 'date_from', 'date_to', 'created_at')}
 
 
 def _detail(conn, session):
@@ -536,7 +632,8 @@ def _overview_exams(conn):
     """The overview narrowed by every filter of the query (as on screen)."""
     start, end, code = _overview_args()
     status = request.args.get('status') or None
-    return store.filter_overview(store.overview(conn, start, end, code),
+    period = request.args.get('period', type=int)
+    return store.filter_overview(store.overview(conn, start, end, code, period),
                                  series=(request.args.get('series') or '').strip() or None,
                                  specialization=(request.args.get('spec') or '').strip() or None,
                                  status=status if status in store.OVERVIEW_STATUSES else None,
@@ -549,7 +646,8 @@ def overview():
     """Every faculty's exams; open to every secretary (no faculty needed)."""
     with _db() as conn:
         return jsonify(exams=_overview_exams(conn), faculties=store.faculties(conn),
-                       sessions=store.all_sessions(conn), slots=store.get_slots(conn))
+                       periods=store.periods(conn), sessions=store.all_sessions(conn),
+                       slots=store.get_slots(conn))
 
 
 @blueprint.get('/overview.csv')

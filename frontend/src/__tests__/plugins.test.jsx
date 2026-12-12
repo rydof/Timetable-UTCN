@@ -50,6 +50,7 @@ function server(routes = {}) {
       return respond(200, { faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: detail.slots, demo: false })
     if (path === '/sessions/5') return respond(200, detail)
     if (path === '/sessions') return respond(200, { sessions: [] })
+    if (path === '/periods') return respond(200, { periods: [] })
     return respond(404, {})
   })
 }
@@ -375,7 +376,7 @@ describe('choosing a faculty first', () => {
     expect(within(nav).getByRole('button', { name: 'Choose your faculty' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(await screen.findByRole('button', { name: /^AC/ }))
     expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Exams', 'Plan', 'All exams', 'Rooms'])
-    expect(await screen.findByText('Sessions of AC')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Exam sessions', level: 3 })).toBeTruthy()
   })
 })
 
@@ -439,10 +440,10 @@ describe('rooms of the faculty', () => {
 
 describe('session names', () => {
   it('suggests a name from the period and falls back to the period', () => {
-    expect(suggestSessionName('AC', '2027-01-25', '2027-02-10')).toBe('Sesiunea de iarnă AC 2027')
-    expect(suggestSessionName('ETTI', '2027-06-10', '2027-07-01')).toBe('Sesiunea de vară ETTI 2027')
-    expect(suggestSessionName('IE', '2027-08-25', '2027-09-10')).toBe('Sesiunea de restanțe IE 2027')
-    expect(suggestSessionName('AC', '', '')).toBe('')
+    expect(suggestSessionName('2027-01-25', '2027-02-10')).toBe('Sesiunea de iarnă 2027')
+    expect(suggestSessionName('2027-06-10', '2027-07-01')).toBe('Sesiunea de vară 2027')
+    expect(suggestSessionName('2027-08-25', '2027-09-10')).toBe('Sesiunea de restanțe 2027')
+    expect(suggestSessionName('', '')).toBe('')
     expect(sessionTitle({ name: 'Iarna', date_from: '2027-01-25', date_to: '2027-01-29' })).toBe('Iarna')
     expect(sessionTitle({ name: null, date_from: '2027-01-25', date_to: '2027-01-29' })).toContain('2027')
   })
@@ -568,7 +569,7 @@ describe('steps and faculties', () => {
   })
 })
 
-describe('all exams: the period follows the faculty', () => {
+describe('all exams: shared sessions', () => {
   beforeEach(() => {
     localStorage.clear()
     resetToken()
@@ -578,28 +579,33 @@ describe('all exams: the period follows the faculty', () => {
     setFaculty('')
   })
 
-  it("offers only the chosen faculty's sessions, by name", async () => {
-    const sessions = [
-      { id: 1, faculty_code: 'AC', name: 'Sesiunea de iarnă AC 2027', date_from: '2027-01-25', date_to: '2027-01-29', exams: 5 },
-      { id: 2, faculty_code: 'IE', name: null, date_from: '2027-02-01', date_to: '2027-02-12', exams: 4 }
+  it('lists the shared sessions; choosing one shows every faculty in it', async () => {
+    const periods = [
+      { id: 7, name: 'Sesiunea de iarnă 2027', date_from: '2027-01-25', date_to: '2027-01-29', faculties: [] }
     ]
-    vi.stubGlobal('fetch', server({
-      'GET /overview': () => respond(200, { exams: [], sessions, faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] }),
-      'GET /overview?from=2027-02-01&to=2027-02-12': () => respond(200, { exams: [], sessions, faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] })
-    }))
+    const exams = [
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00'),
+      overviewExam(2, 'IE', 'ie-an1', '2027-01-26', '08:00-11:00')
+    ]
+    const body = { exams, periods, sessions: [], faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] }
+    const bySession = vi.fn(() => respond(200, body))
+    vi.stubGlobal('fetch', server({ 'GET /overview': () => respond(200, body), 'GET /overview?period=7': bySession }))
     localStorage.setItem('utcn-exam-view', 'overview')
     render(<ExamsApp />)
     const period = await screen.findByLabelText('Period')
     fireEvent.change(period, { target: { value: 'all' } })
-    await vi.waitFor(() => expect([...period.options].length).toBe(4))
-    fireEvent.change(period, { target: { value: '2027-02-01|2027-02-12' } })
-    fireEvent.change(screen.getByLabelText('Faculty filter'), { target: { value: 'AC' } })
-    // IE's dates are gone; AC's session is listed by its name.
-    const labels = [...screen.getByLabelText('Period').options].map((o) => o.textContent)
-    expect(labels.some((l) => l.includes('Feb'))).toBe(false)
-    expect(labels).toContain('Sesiunea de iarnă AC 2027 · Mon 25 Jan – Fri 29 Jan 2027')
-    expect(screen.getByLabelText('Period').value).toBe('upcoming')
-    expect(screen.getByText('Session of AC')).toBeTruthy()
+    await vi.waitFor(() =>
+      expect([...period.options].map((o) => o.textContent)).toEqual([
+        'From today on', 'All dates', 'Sesiunea de iarnă 2027 · Mon 25 Jan – Fri 29 Jan 2027'
+      ])
+    )
+    fireEvent.change(period, { target: { value: 'p:7' } })
+    await vi.waitFor(() => expect(bySession).toHaveBeenCalled())
+    // A shared session: every faculty stays, the Faculty menu is untouched.
+    expect(screen.getByLabelText('Faculty filter').value).toBe('')
+    expect(await screen.findByRole('region', { name: 'Faculty IE' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Faculty AC' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toContain('period=7')
   })
 })
 
@@ -632,5 +638,36 @@ describe('all exams: year filter', () => {
     expect(screen.getByText('Series CTI3-A')).toBeTruthy()
     expect([...screen.getByLabelText('Series filter').options].map((o) => o.value)).toEqual(['', 'CTI3-A'])
     expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toContain('year=3')
+  })
+})
+
+describe('shared sessions', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it("lists the university's sessions and opens the faculty's part", async () => {
+    const periods = [{
+      id: 3, name: 'Sesiunea de iarnă 2027', date_from: '2027-01-25', date_to: '2027-01-29', session_id: null,
+      exams: 0, confirmed: 0, faculties: [{ code: 'ETTI', exams: 10, confirmed: 2 }, { code: 'IE', exams: 4, confirmed: 0 }]
+    }]
+    const open = vi.fn(() => respond(200, { session: { ...detail.session, period_id: 3, name: 'Sesiunea de iarnă 2027' } }))
+    vi.stubGlobal('fetch', server({ 'GET /periods': () => respond(200, { periods }), 'POST /periods/3/open': open }))
+    render(<ExamsApp />)
+    const item = (await screen.findByText('Sesiunea de iarnă 2027')).closest('li')
+    expect(within(item).getByText(/AC: no exams yet/)).toBeTruthy()
+    expect(within(item).getByText('Also planning: ETTI (10), IE (4)')).toBeTruthy()
+    // Other faculties have exams in it: it cannot be deleted from here.
+    expect(within(item).queryByRole('button', { name: /Delete/ })).toBeNull()
+    fireEvent.click(within(item).getByRole('button', { name: /Sesiunea de iarnă 2027/ }))
+    await vi.waitFor(() => expect(open).toHaveBeenCalled())
+    expect(await screen.findByText('Algorithms')).toBeTruthy()          // the faculty's part (session 5)
+    expect(screen.getByRole('button', { name: '← All sessions' })).toBeTruthy()
   })
 })
