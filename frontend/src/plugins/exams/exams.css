@@ -1561,7 +1561,7 @@ a.ep-chip {
     display: none;
   }
 }
-.ep-field input {
+.exam-planner .ep-field input {
   font-weight: 400;
 }
 .ep-rooms-table td {

@@ -708,6 +708,11 @@ def test_overview_filters_by_series_specialization_and_status_like_the_screen(cl
     assert data['exams'] and {e['specialization'] for e in data['exams']} == {spec}
     _, data = call(client, '', '/overview?spec=-')
     assert data['exams'] and {e['specialization'] for e in data['exams']} == {None}
+    _, data = call(client, '', '/overview?year=3')
+    assert data['exams'] and {e['year'] for e in data['exams']} == {'3'}
+    _, data = call(client, '', '/overview?year=-')
+    assert data['exams'] and {e['faculty_code'] for e in data['exams']} == {'IE'}     # IE gives no year
+    assert len(read_csv(client.get(B + '/overview.csv?year=2'))) - 1 == len(call(client, '', '/overview?year=2')[1]['exams'])
     _, data = call(client, '', '/overview?series=cti2-b')
     assert data['exams'] and {e['series'] for e in data['exams']} == {'CTI2-B'}
     _, data = call(client, '', '/overview?status=not_planned&only=IE')

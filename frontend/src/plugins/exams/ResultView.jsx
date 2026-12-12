@@ -152,7 +152,7 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
         <p>
           <strong>No session open.</strong>
         </p>
-        <p className="ep-hint">Choose a session (or create one) on the first tab.</p>
+        <p className="ep-hint">Choose a session (or create one) on the Exams screen first.</p>
         <button type="button" className="btn primary" onClick={goToSession}>
           Choose a session
         </button>

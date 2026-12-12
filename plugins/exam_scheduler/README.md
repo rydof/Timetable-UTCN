@@ -7,10 +7,10 @@ what it could not place, and reserves the rooms in a register shared by all
 faculties so two faculties never get the same room at the same time.
 Design: `2026-12-12-exam-scheduler-design.md`. Tab: **Exams** (`/?tab=exams`).
 API: `/api/plugins/exam_scheduler`. Admin login required.
-`GET /overview?from=&to=&only=&spec=&series=&status=&q=` (JSON) and
+`GET /overview?from=&to=&only=&spec=&year=&series=&status=&q=` (JSON) and
 `GET /overview.csv` (same arguments) list every faculty's exams for the All
 exams screen; `only` is a faculty code, the dates are inclusive, `spec` is a
-specialization (`-` = none given), `series` and `spec` ignore case and
+specialization and `year` a year (`-` = none given), `series` and `spec` ignore case and
 accents, `q` needs every word somewhere in the exam; all are optional.
 `POST /rooms/<id>/faculty {on}` adds a room to (or takes it out of) the
 current faculty's list, one link only. `POST /sessions/<id>/rename {name}`
@@ -19,7 +19,7 @@ names a session (empty: the period is shown). The booking intervals are fixed
 
 ## Screens
 
-Tabs: **AC exams** (named after the chosen faculty), **Plan**, **All exams**, **Rooms** (the last tab used is
+Tabs: **Exams**, **Plan**, **All exams**, **Rooms** (the last tab used is
 remembered). Until a faculty is chosen only *Choose your faculty* (one button
 per faculty, and *Add it* for a faculty not listed yet) and *All exams* are
 shown. Every session screen starts with three
@@ -40,7 +40,7 @@ sessions.
    faculty has confirmed exams in it asks first. A room with the faculty's
    confirmed exams cannot be removed until they are retracted; one fixed on
    exams asks, then is unfixed there (a fixed interval stays).
-2. **AC exams** (the faculty's tab): its sessions (tagged In progress / Upcoming / Past),
+2. **Exams**: the faculty's sessions (tagged In progress / Upcoming / Past),
    a new session from a calendar range (click the first day, then the last, or
    click the first day and *1/2/3 weeks*, counted from it) and a name (suggested from the period,
    e.g. "Sesiunea de iarnă AC 2027"; *Rename* on the session's title changes
@@ -72,7 +72,7 @@ sessions.
    without a series last), then by day, interval and subject. Filters: period
    (from today on — the default unless a session is open —, a session, or all
    dates; once a faculty is chosen only its sessions are offered, by name),
-   faculty, specialization, series (listed under their faculty;
+   faculty, specialization, year, series (listed under their faculty;
    each menu offers only what the menus before it leave), search (subject,
    professor, series, group, specialization, room) and status chips with
    counts. Drafts of other faculties read "Draft, not
@@ -126,7 +126,7 @@ A `serie`, `specializare` or `an` column in the table, where filled in, wins
 for its row. Anything else above the table is an error naming the line.
 JSON: `{"serie": "CTI2-A", "exams": [...]}`. The template
 (`GET /template.csv`), the example files in `demo_files/` and the "What goes
-in the file?" guide on the faculty's exams tab all show this layout.
+in the file?" guide on the Exams screen all show this layout.
 
 | Column | Required | Notes |
 |---|---|---|

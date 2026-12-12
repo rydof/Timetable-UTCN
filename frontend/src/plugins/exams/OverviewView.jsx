@@ -26,6 +26,9 @@ const NO_SERIES = '(no series)'
 const NO_SPEC = '-' // the server's token for "no specialization given"
 const specOf = (exam) => exam.specialization || NO_SPEC
 const specText = (value) => (value === NO_SPEC ? 'No specialization given' : value)
+const NO_YEAR = '-' // the server's token for "no year given"
+const yearOf = (exam) => (exam.year ? String(exam.year).trim() : '') || NO_YEAR
+const yearText = (value) => (value === NO_YEAR ? 'No year given' : `Year ${value}`)
 
 function periodRange(key, today) {
   if (key === ALL) return {}
@@ -150,6 +153,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const [error, setError] = useState('')
   const [onlyFaculty, setOnlyFaculty] = useState('')
   const [spec, setSpec] = useState('')
+  const [year, setYear] = useState('')
   const [seriesFilter, setSeriesFilter] = useState('')
   const [status, setStatus] = useState('')
   const [query, setQuery] = useState('')
@@ -184,7 +188,10 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const inFaculty = exams.filter((e) => !onlyFaculty || e.faculty_code === onlyFaculty)
   const specOptions = filterOptions(inFaculty.map(specOf), NO_SPEC)
   const specValue = specOptions.includes(spec) ? spec : ''
-  const inSpec = inFaculty.filter((e) => !specValue || specOf(e) === specValue)
+  const inSpecOnly = inFaculty.filter((e) => !specValue || specOf(e) === specValue)
+  const yearOptions = filterOptions(inSpecOnly.map(yearOf), NO_YEAR)
+  const yearValue = yearOptions.includes(year) ? year : ''
+  const inSpec = inSpecOnly.filter((e) => !yearValue || yearOf(e) === yearValue)
   const seriesOptions = filterOptions(inSpec.map((e) => e.series), NO_SERIES)
   // With every faculty shown, the series are listed under their faculty.
   const seriesGroups = [...new Set(inSpec.map((e) => e.faculty_code))].sort().map((code) => [
@@ -203,15 +210,17 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const exportQs = new URLSearchParams(qs)
   if (onlyFaculty) exportQs.set('only', onlyFaculty)
   if (specValue) exportQs.set('spec', specValue)
+  if (yearValue) exportQs.set('year', yearValue)
   if (seriesValue) exportQs.set('series', seriesValue)
   if (status) exportQs.set('status', status)
   if (query.trim()) exportQs.set('q', query.trim())
-  const filtered = Boolean(onlyFaculty || specValue || seriesValue || status || query.trim())
+  const filtered = Boolean(onlyFaculty || specValue || yearValue || seriesValue || status || query.trim())
   const clearFilters = () => {
     setQuery('')
     setStatus('')
     setOnlyFaculty('')
     setSpec('')
+    setYear('')
     setSeriesFilter('')
   }
 
@@ -282,6 +291,22 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
               {specOptions.map((v) => (
                 <option key={v} value={v}>
                   {specText(v)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ep-field">
+            <span>Year</span>
+            <select
+              value={yearValue}
+              onChange={(e) => setYear(e.target.value)}
+              aria-label="Year filter"
+              disabled={yearOptions.length === 0}
+            >
+              <option value="">All years</option>
+              {yearOptions.map((v) => (
+                <option key={v} value={v}>
+                  {yearText(v)}
                 </option>
               ))}
             </select>
@@ -375,6 +400,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
         All exams · {periodName}
         {onlyFaculty ? ` · ${onlyFaculty}` : ''}
         {specValue ? ` · ${specText(specValue)}` : ''}
+        {yearValue ? ` · ${yearText(yearValue)}` : ''}
         {seriesValue ? ` · ${seriesValue === NO_SERIES ? 'no series' : `series ${seriesValue}`}` : ''}
         {status ? ` · ${STATUS_SHORT[status]}` : ''}
       </p>

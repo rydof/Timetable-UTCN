@@ -2,7 +2,7 @@
 
 Example files as a head of series sends them, one file per series. The demo
 (`python -m plugins.exam_scheduler.demo`) offers them with *Load demo files*;
-any of them can also be uploaded by hand on the faculty's exams tab, in a session
+any of them can also be uploaded by hand on the Exams screen, in a session
 from 25 to 29 January 2027.
 
 | File | Faculty | What it shows |
@@ -12,5 +12,5 @@ from 25 to 29 January 2027.
 | `ac-is3.csv` | AC | no `serie`: the series is `specializare` + `an` ("IS 3") |
 | `ie-an1.csv` | IE | no zone at all: the file name is the series ("ie-an1") |
 
-The format: "What goes in the file?" on the faculty's exams tab, or `../README.md`
+The format: "What goes in the file?" on the Exams screen, or `../README.md`
 (Exam file).

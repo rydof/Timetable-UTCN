@@ -139,7 +139,7 @@ export default function ExamsApp() {
     const saved = readLocal(VIEW_KEY)
     return VIEWS.some(([id]) => id === saved) ? saved : 'session'
   })
-  // An exam to scroll to and highlight on the faculty's exams tab ("Fix it").
+  // An exam to scroll to and highlight on the Exams screen ("Fix it").
   const [focusExam, setFocusExam] = useState(null)
   const [detail, setDetail] = useState(null)
   // Bumped when leaving the Rooms screen: blocks and capacities changed there
@@ -222,10 +222,7 @@ export default function ExamsApp() {
   const shared = { call, config, setConfig, faculty, sessionId, setSessionId, detail, setDetail, setView }
   const facultyName = config?.faculties.find((f) => f.code === faculty)?.name
   // Without a faculty only the welcome screen and All exams can be shown.
-  // "AC exams": the faculty's own (unlike All exams, and unlike the page's Exams tab).
-  const tabs = faculty
-    ? VIEWS.map(([id, label, help]) => [id, id === 'session' ? `${faculty} exams` : label, help])
-    : WELCOME_VIEWS
+  const tabs = faculty ? VIEWS : WELCOME_VIEWS
   const shown = faculty ? view : view === 'overview' ? 'overview' : 'welcome'
   const openTab = (id) => setView(id === 'welcome' ? 'session' : id)
 

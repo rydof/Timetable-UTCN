@@ -467,7 +467,7 @@ NO_SPECIALIZATION = '-'
 OVERVIEW_STATUSES = ('confirmed', 'planned', 'unscheduled', 'not_planned')
 
 
-def filter_overview(exams, series=None, specialization=None, status=None, query=None):
+def filter_overview(exams, series=None, specialization=None, status=None, query=None, year=None):
     """The overview narrowed like the screen: series and specialization are
     matched ignoring case and accents ('-' = no specialization given); every
     word of ``query`` must appear in the subject, professor, series, groups,
@@ -482,6 +482,9 @@ def filter_overview(exams, series=None, specialization=None, status=None, query=
     if specialization:
         want = None if specialization == NO_SPECIALIZATION else norm(specialization)
         result = [e for e in result if (norm(e['specialization']) if e['specialization'] else None) == want]
+    if year:                       # '-' = no year given
+        want = None if year == NO_SPECIALIZATION else norm(year)
+        result = [e for e in result if (norm(e['year']) if str(e['year'] or '').strip() else None) == want]
     if series:
         result = [e for e in result if norm(e['series']) == norm(series)]
     if status:

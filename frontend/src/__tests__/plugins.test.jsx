@@ -374,7 +374,7 @@ describe('choosing a faculty first', () => {
     expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Choose your faculty', 'All exams'])
     expect(within(nav).getByRole('button', { name: 'Choose your faculty' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(await screen.findByRole('button', { name: /^AC/ }))
-    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['AC exams', 'Plan', 'All exams', 'Rooms'])
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Exams', 'Plan', 'All exams', 'Rooms'])
     expect(await screen.findByText('Sessions of AC')).toBeTruthy()
   })
 })
@@ -487,9 +487,9 @@ describe('all exams: specialization and series filters', () => {
 
   it('narrows by specialization, then series, and exports what is shown', async () => {
     const list = [
-      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { specialization: 'CTI' }),
-      overviewExam(2, 'AC', 'CTI2-B', '2027-01-26', '08:00-11:00', { specialization: 'CTI' }),
-      overviewExam(3, 'AC', 'IS3-A', '2027-01-26', '11:00-14:00', { specialization: 'IS' }),
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { specialization: 'CTI', year: '2' }),
+      overviewExam(2, 'AC', 'CTI2-B', '2027-01-26', '08:00-11:00', { specialization: 'CTI', year: '2' }),
+      overviewExam(3, 'AC', 'IS3-A', '2027-01-26', '11:00-14:00', { specialization: 'IS', year: '3' }),
       overviewExam(4, 'IE', 'ie-an1', '2027-01-25', '08:00-11:00'),
       overviewExam(5, 'AC', '(no series)', '2027-01-27', null),
       overviewExam(6, 'IE', '(no series)', '2027-01-27', null)
@@ -600,5 +600,37 @@ describe('all exams: the period follows the faculty', () => {
     expect(labels).toContain('Sesiunea de iarnă AC 2027 · Mon 25 Jan – Fri 29 Jan 2027')
     expect(screen.getByLabelText('Period').value).toBe('upcoming')
     expect(screen.getByText('Session of AC')).toBeTruthy()
+  })
+})
+
+describe('all exams: year filter', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('narrows by year and exports it', async () => {
+    const list = [
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { specialization: 'CTI', year: '2' }),
+      overviewExam(2, 'AC', 'CTI3-A', '2027-01-26', '08:00-11:00', { specialization: 'CTI', year: '3' }),
+      overviewExam(3, 'IE', 'ie-an1', '2027-01-25', '08:00-11:00')
+    ]
+    vi.stubGlobal('fetch', server({
+      'GET /overview': () => respond(200, { exams: list, sessions: [], faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] })
+    }))
+    localStorage.setItem('utcn-exam-view', 'overview')
+    render(<ExamsApp />)
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText('Series CTI3-A')
+    expect([...screen.getByLabelText('Year filter').options].map((o) => o.textContent)).toEqual(['All years', 'Year 2', 'Year 3', 'No year given'])
+    fireEvent.change(screen.getByLabelText('Year filter'), { target: { value: '3' } })
+    expect(screen.queryByText('Series CTI2-A')).toBeNull()
+    expect(screen.getByText('Series CTI3-A')).toBeTruthy()
+    expect([...screen.getByLabelText('Series filter').options].map((o) => o.value)).toEqual(['', 'CTI3-A'])
+    expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toContain('year=3')
   })
 })

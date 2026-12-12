@@ -540,7 +540,8 @@ def _overview_exams(conn):
                                  series=(request.args.get('series') or '').strip() or None,
                                  specialization=(request.args.get('spec') or '').strip() or None,
                                  status=status if status in store.OVERVIEW_STATUSES else None,
-                                 query=request.args.get('q'))
+                                 query=request.args.get('q'),
+                                 year=(request.args.get('year') or '').strip() or None)
 
 
 @blueprint.get('/overview')
