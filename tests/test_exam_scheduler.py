@@ -645,6 +645,30 @@ def test_deleting_a_session_releases_its_bookings(client):
     assert call(client, 'AC', f'/sessions/{again}/run', {})[1]['run']['stats']['scheduled'] == scheduled
 
 
+def test_a_new_database_lists_every_utcn_faculty(client):
+    codes = [f['code'] for f in call(client, 'AC', '/config')[1]['faculties']]
+    assert codes == sorted(['AC', 'ARMM', 'AU', 'CONS', 'ETTI', 'IE', 'IIRMP', 'IMM', 'INST',
+                            'ING', 'LIT', 'STI'])
+
+
+def test_an_older_database_gains_the_missing_faculties_once(tmp_path):
+    from plugins.exam_scheduler import store
+    db = samples.sqlite_db(tmp_path / 'old.db')
+    with db() as conn:
+        store.ensure_schema(conn)
+        conn.execute("DELETE FROM exam_faculties WHERE code NOT IN ('AC', 'ETTI', 'IE')")
+        conn.execute("UPDATE exam_faculties SET name = 'Calculatoare' WHERE code = 'AC'")
+        conn.execute("UPDATE exam_settings SET value = '3' WHERE key = 'schema_version'")
+    with db() as conn:
+        store.ensure_schema(conn)
+        faculties = {f['code']: f['name'] for f in store.faculties(conn)}
+        assert len(faculties) == 12 and faculties['AC'] == 'Calculatoare'   # renames are kept
+        conn.execute("DELETE FROM exam_faculties WHERE code = 'LIT'")
+    with db() as conn:
+        store.ensure_schema(conn)
+        assert 'LIT' not in {f['code'] for f in store.faculties(conn)}    # a deleted one stays deleted
+
+
 def test_a_faculty_can_be_deleted_only_without_sessions(client):
     status, data = call(client, 'AC', '/faculties', {'code': 'ARH', 'name': 'Architecture'})
     assert status == 200

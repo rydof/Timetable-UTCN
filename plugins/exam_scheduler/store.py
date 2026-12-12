@@ -12,12 +12,24 @@ from datetime import date, datetime, timezone
 
 from .model import DEFAULT_SLOTS, norm, room_display, slot_minutes, sub_slots_for
 
-SCHEMA_VERSION = '3'
+SCHEMA_VERSION = '4'
 
+# The twelve faculties of UTCN: nine in Cluj-Napoca, three at the North
+# University Centre in Baia Mare. Codes follow the faculties' own sites
+# (ac.utcluj.ro, fau.utcluj.ro, ...); secretaries can add, rename or delete.
 DEFAULT_FACULTIES = (
     ('AC', 'Automation and Computer Science'),
+    ('ARMM', 'Automotive, Mechatronics and Mechanical Engineering'),
+    ('AU', 'Architecture and Urban Planning'),
+    ('CONS', 'Civil Engineering'),
     ('ETTI', 'Electronics, Telecommunications and Information Technology'),
     ('IE', 'Electrical Engineering'),
+    ('IIRMP', 'Industrial Engineering, Robotics and Production Management'),
+    ('IMM', 'Materials and Environmental Engineering'),
+    ('INST', 'Building Services Engineering'),
+    ('ING', 'Engineering (Baia Mare)'),
+    ('LIT', 'Letters (Baia Mare)'),
+    ('STI', 'Sciences (Baia Mare)'),
 )
 
 SCHEMA = (
@@ -91,12 +103,14 @@ def _migrate_shared_bookings(conn):
 
 def ensure_schema(conn):
     conn.execute('PRAGMA foreign_keys = ON')
+    row = None
     try:
         row = conn.execute("SELECT value FROM exam_settings WHERE key = 'schema_version'").fetchone()
         if row and row[0] == SCHEMA_VERSION:
             return
     except sqlite3.OperationalError:
         pass
+    old = int(row[0]) if row and str(row[0]).isdigit() else 0
     for statement in SCHEMA:
         conn.execute(statement)
     # Columns added after the first release, for databases made before them.
@@ -110,8 +124,10 @@ def ensure_schema(conn):
     _migrate_shared_bookings(conn)
     conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_sessions_period '
                  'ON exam_sessions(period_id, faculty_code)')
-    if not conn.execute('SELECT 1 FROM exam_faculties LIMIT 1').fetchone():
-        conn.executemany('INSERT INTO exam_faculties (code, name) VALUES (?, ?)', DEFAULT_FACULTIES)
+    if old < 4:     # new database, or one made with the first three faculties only:
+        # add the missing ones once; names already there are kept, and a
+        # faculty deleted later is not brought back by a later start.
+        conn.executemany('INSERT OR IGNORE INTO exam_faculties (code, name) VALUES (?, ?)', DEFAULT_FACULTIES)
     conn.execute("INSERT OR REPLACE INTO exam_settings (key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
 
 

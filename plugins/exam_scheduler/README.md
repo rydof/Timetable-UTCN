@@ -143,7 +143,7 @@ faculties also list (so whoever plans first leaves the shared halls free) → fe
 seats → earlier intervals first (08:00 → 11:00 → 14:00 → 17:00).
 Solved per day with OR-Tools CP-SAT (5 s limit per day).
 
-**Confirmed = locked (`SCHEMA_VERSION = '3'`).** After Confirm, an exam stays in
+**Confirmed = locked (`SCHEMA_VERSION` 3 and later).** After Confirm, an exam stays in
 its interval and room on every run until its booking is retracted. Confirm runs
 in one `BEGIN IMMEDIATE` transaction after re-verifying live Timetable
 occupancy (fail-closed `503` if occupancy cannot be verified), blocks any room
