@@ -193,7 +193,10 @@ English headers are accepted too. The importer detects `;` vs `,` from the
 header row, rejects rows with extra unquoted columns, and decodes UTF-8
 (with or without BOM) with a Windows-1250 fallback. A file with any error is not
 imported. The same code (or subject + professor + groups/series) in two files
-is an error. **Re-import** a corrected file: exams with the same key keep their
+is an error, and so is a second subject on one day for the same students
+(the series, or any of its groups), in the same file or against the session's
+other files: a series sits at most one exam a day (one subject split over
+several rows by groups is still one exam). **Re-import** a corrected file: exams with the same key keep their
 pins; new ones are added; missing ones are removed (if pinned or confirmed,
 the secretary confirms first, and their bookings are released) and pruned from
 `last_run`. Surviving bookings sync subject/professor changes; if an updated
@@ -214,10 +217,11 @@ python -m plugins.exam_scheduler.demo --fresh  # start over from the sample data
 The database is `data/exam-demo.db`, kept between restarts (rooms, faculties,
 favourites, sessions). The first start fills it with eight real UTCN rooms for
 AC, IE and Architecture (AU), P03 and the Instalatii aula shared by AC and IE,
-a simulated Timetable (amphitheatres A2 and A3 busy Wednesday from 11:00) and
-five series files built from real AC, IE and FAU timetables (Session → "Load
+a simulated Timetable (amphitheatres A2 and A3 busy on 3 February from 11:00)
+and five series files built from real AC, IE and FAU timetables (Session → "Load
 demo files"). `demo_files/README.md` walks through the four demonstration
-scenarios: 24 exams, 12 groups, 8 rooms and 5 days; a 75 and a 60 in the
+scenarios, in a three-week session (25 January – 14 February 2027): 24
+exams, 12 groups, 8 rooms and 5 exam days; a 75 and a 60 in the
 same interval; an exam that fits no room; and closing a room. A database made
 before these files has the old rooms: start it with `--fresh`.
 

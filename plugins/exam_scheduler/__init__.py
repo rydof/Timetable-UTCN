@@ -465,7 +465,7 @@ def import_files(session_id):
         session, error = _session_or_error(conn, session_id)
         if error:
             return error
-        existing = [(e['key'], e['source_file']) for e in store.exams(conn, session_id)]
+        existing = store.exams(conn, session_id)
         rows_by_file, errors = parse_files(
             files, parse_period(session['date_from']),
             parse_period(session['date_to']), existing)

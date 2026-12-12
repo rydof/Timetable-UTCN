@@ -394,6 +394,25 @@ def test_missing_columns_and_json_input():
     assert not errors and rows[0]['groups'] == ['G1', 'G2']
 
 
+def test_a_series_sits_at_most_one_exam_a_day():
+    header = 'serie,disciplina,profesor,data,grupe,studenti\n'
+    clash = header + ('S1,Algebra,P,2027-01-25,,10\n'
+                      'S1,Fizica,Q,2027-01-25,G2,10\n'          # part of S1, same day: not allowed
+                      'S1,Chimie,R,2027-01-26,G1,10\n'
+                      'S1,Chimie,R,2027-01-26,G2,10\n'          # one subject split by groups: allowed
+                      'S2,Algebra,P,2027-01-25,,10\n')          # another series: allowed
+    by_file, errors = parse_files([{'filename': 'a.csv', 'content': clash}], *PERIOD)
+    assert not by_file and len(errors) == 1
+    assert errors[0]['row'] == 'row 3' and 'S1 already has Algebra on 25.01.2027' in errors[0]['message']
+    other = header + 'S1,Desen,T,2027-01-25,G1,10\n'
+    existing = [{'key': 'k', 'source_file': 'old.csv', 'subject': 'Algebra', 'series': 'S1',
+                 'groups': [], 'date': '2027-01-25'}]
+    _, errors = parse_files([{'filename': 'b.csv', 'content': other}], *PERIOD, existing)
+    assert 'S1 already has Algebra on 25.01.2027 (old.csv)' in errors[0]['message']
+    _, errors = parse_files([{'filename': 'old.csv', 'content': other}], *PERIOD, existing)
+    assert not errors                                           # old.csv is being replaced
+
+
 def test_duplicate_code_across_files_is_an_error():
     header = 'cod,disciplina,profesor,data,grupe,studenti\n'
     files = [{'filename': 'a.csv', 'content': header + 'X1,A,P,2027-01-25,G1,10\n'},
@@ -719,7 +738,8 @@ def demo_client(tmp_path):
 
 
 def demo_session(client, faculty):
-    sid = call(client, faculty, '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['session']['id']
+    start, end = samples.DEMO.session
+    sid = call(client, faculty, '/sessions', {'date_from': start, 'date_to': end})[1]['session']['id']
     names = [s['filename'] for s in call(client, faculty, '/samples')[1] if s['faculty'] == faculty]
     files = [{'filename': n, 'content': call(client, faculty, f'/samples/{n}')[1]['content']} for n in names]
     status, data = call(client, faculty, f'/sessions/{sid}/import', {'files': files})
@@ -735,14 +755,19 @@ def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
     units = {g for e in exams for g in (e['groups'] or [e['series']])}
     assert len(exams) == 24 and len(units) == 12 and len({e['date'] for e in exams}) == 5
     assert len(rooms) == 8 and all(r['capacity'] and not r['blocked'] for r in rooms)
+    # One exam a day per series, about evenly spread over the three weeks.
+    for series in {e['series'] for e in exams}:
+        days = sorted(date.fromisoformat(e['date']) for e in exams if e['series'] == series)
+        gaps = [(b - a).days for a, b in zip(days, days[1:])]
+        assert min(gaps) >= 4 and max(gaps) <= 5, (series, gaps)
 
 
 def test_demo_two_exams_in_the_same_interval_get_the_60_and_80_seat_rooms(demo_client):
     sid = demo_session(demo_client, 'AU')
     data = call(demo_client, 'AU', f'/sessions/{sid}/run', {})[1]
-    assert data['run']['stats']['scheduled'] == 8 and not data['run']['unscheduled']
+    assert data['run']['stats']['scheduled'] == 9 and not data['run']['unscheduled']
     rooms = {r['id']: r for r in data['detail']['rooms']}
-    day = {e['students']: e['assignment'] for e in data['detail']['exams'] if e['date'] == '2027-01-27'}
+    day = {e['students']: e['assignment'] for e in data['detail']['exams'] if e['date'] == '2027-02-03'}
     assert day[75]['slot'] == day[60]['slot'] == '08:00-11:00'
     assert (rooms[day[75]['room_id']]['capacity'], rooms[day[60]['room_id']]['capacity']) == (80, 60)
 
@@ -964,35 +989,35 @@ def test_reimport_that_moves_an_exam_to_another_day_releases_its_old_place(clien
     sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
     call(client, 'AC', f'/sessions/{sid}/confirm', {})
-    moved = FIXTURE.read_sample('ac-cti2-a.csv').replace(
-        'Algoritmi;A. Popescu;25.01.2027', 'Algoritmi;A. Popescu;26.01.2027')
-    payload = {'files': [{'filename': 'ac-cti2-a.csv', 'content': moved}]}
+    moved = FIXTURE.read_sample('ac-cti2-b.csv').replace(
+        'Matematici speciale;C. Rusu;25.01.2027', 'Matematici speciale;C. Rusu;26.01.2027')
+    payload = {'files': [{'filename': 'ac-cti2-b.csv', 'content': moved}]}
     status, data = call(client, 'AC', f'/sessions/{sid}/import', payload)
     # Its room on the old day is confirmed: the secretary is asked first.
-    assert status == 409 and [r['subject'] for r in data['removed']] == ['Algoritmi']
+    assert status == 409 and [r['subject'] for r in data['removed']] == ['Matematici speciale']
     assert data['removed'][0]['date_changed']
     status, data = call(client, 'AC', f'/sessions/{sid}/import', {**payload, 'confirm_removals': True})
     assert status == 200
-    algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
+    algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Matematici speciale')
     assert algo['date'] == '2027-01-26' and algo['confirmed'] is None and algo['assignment'] is None
-    assert not any(t['subject'] == 'Algoritmi' for t in call(client, 'IE', '/overview')[1]['exams']
+    assert not any(t['subject'] == 'Matematici speciale' for t in call(client, 'IE', '/overview')[1]['exams']
                    if t['status'] == 'confirmed')
     # The run places it on its new day and Confirm books that day.
     call(client, 'AC', f'/sessions/{sid}/run', {})
     assert call(client, 'AC', f'/sessions/{sid}/confirm', {})[1]['booked'] == 1
-    over = next(e for e in call(client, '', '/overview')[1]['exams'] if e['subject'] == 'Algoritmi')
+    over = next(e for e in call(client, '', '/overview')[1]['exams'] if e['subject'] == 'Matematici speciale')
     assert over['status'] == 'confirmed' and over['date'] == '2027-01-26'
 
 
 def test_reimport_with_a_new_date_drops_a_draft_place_without_asking(client):
     sid = new_session(client, 'AC', ['ac-cti2-a.csv', 'ac-cti2-b.csv'])
     call(client, 'AC', f'/sessions/{sid}/run', {})
-    moved = FIXTURE.read_sample('ac-cti2-a.csv').replace(
-        'Algoritmi;A. Popescu;25.01.2027', 'Algoritmi;A. Popescu;26.01.2027')
+    moved = FIXTURE.read_sample('ac-cti2-b.csv').replace(
+        'Matematici speciale;C. Rusu;25.01.2027', 'Matematici speciale;C. Rusu;26.01.2027')
     status, data = call(client, 'AC', f'/sessions/{sid}/import',
-                        {'files': [{'filename': 'ac-cti2-a.csv', 'content': moved}]})
+                        {'files': [{'filename': 'ac-cti2-b.csv', 'content': moved}]})
     assert status == 200
-    algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Algoritmi')
+    algo = next(e for e in data['detail']['exams'] if e['subject'] == 'Matematici speciale')
     assert algo['assignment'] is None
 
 

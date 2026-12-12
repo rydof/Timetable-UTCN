@@ -1,16 +1,18 @@
 # Demo exam files
 
 Example files as a head of series sends them, one file per series, for a
-session from 25 to 29 January 2027. The demo
+three-week session from 25 January to 14 February 2027. As in a real session,
+each series sits one exam a day at most (the import refuses a second one),
+about every four or five days; the five exam days are 25 and 29 January and 3, 8 and 12 February. The demo
 (`python -m plugins.exam_scheduler.demo`) offers each faculty its files with
 *Load demo files*; any of them can also be uploaded by hand on the Exams screen.
 
 | File | Faculty | Series | Exams |
 |---|---|---|---|
-| `ac-cti-an2-seria-a.csv` | AC | CTI year 2, series A, groups 30221–30224 | 6 |
+| `ac-cti-an2-seria-a.csv` | AC | CTI year 2, series A, groups 30221–30224 | 5 |
 | `ie-an2-inginerie-electrica.csv` | IE | Electrical Engineering year 2, groups 1121–1125 | 5 |
 | `ie-an2-ise.csv` | IE | Power Systems Engineering (ISE) year 2, group 1521 | 5 |
-| `arh-an1.csv` | AU | Architecture year 1 (no groups: the year sits together) | 3 |
+| `arh-an1.csv` | AU | Architecture year 1 (no groups: the year sits together), from 29 January | 4 |
 | `arh-an2.csv` | AU | Architecture year 2 | 5 |
 
 ## What is real and what is made up
@@ -23,7 +25,7 @@ Real, from the faculties' own published pages:
 
 Made up so that the scenarios below hold:
 - **Numbers:** the student counts and room capacities, neither of which is published.
-- **Dates:** each exam was moved into the demo week.
+- **Dates:** the real exams spread over three weeks of 2026; the demo keeps the subjects in a similar order across its five exam days.
 - **Spacing:** the one free seat between students for the IE measurements exam.
 - **Shared rooms:** which rooms each faculty lists.
 - **Bookings:** the timetable bookings.
@@ -32,12 +34,12 @@ R. Munteanu teaches measurements at both AC and IE and is written the same way i
 
 ## Scenarios
 
-1. **Test set: 24 exams, 12 groups, 8 rooms, 5 days.**
+1. **Test set: 24 exams, 12 groups, 8 rooms, 5 exam days.**
    - Load the files for AC, IE and AU, one faculty at a time; together they make 24 exams.
    - The 12 groups are the 10 group codes plus the two architecture years, each of which sits as one group.
 2. **Full session.** Switch to AU and run.
-   - All 8 exams are placed.
-   - On Wednesday 27 January the two amphitheatres host studio reviews from 11:00. That leaves Geometrie descriptiva (75 students, year 1) and Mecanica structurilor (60 students, year 2) only the 08:00–11:00 interval.
+   - All 9 exams are placed.
+   - On Wednesday 3 February the two amphitheatres host studio reviews from 11:00. That leaves Geometrie descriptiva (75 students, year 1) and Mecanica structurilor (60 students, year 2) only the 08:00–11:00 interval.
    - With rooms of 60 and 80 seats, the 75 gets A3 (80) and the 60 gets A2 (60).
 3. **An exam does not fit.** Switch to IE and run.
    - *Masurari electrice si electronice* for groups 1121–1125 needs 140 seats: 70 students with a free seat between them.
@@ -51,7 +53,7 @@ R. Munteanu teaches measurements at both AC and IE and is written the same way i
 
 Also visible:
 - AC plans into its own Sala 40 and leaves the shared P03 and aula to IE.
-- On 26 January R. Munteanu is planned at both AC and IE at 08:00. Whichever faculty confirms second gets that clash back as a conflict.
+- On 8 February R. Munteanu is planned at both AC and IE at 08:00. Whichever faculty confirms second gets that clash back as a conflict.
 
 The format: "What goes in the file?" on the Exams screen, or `../README.md`
 (Exam file). The tests use their own synthetic files (`tests/exam_fixtures`).

@@ -31,7 +31,7 @@ class SampleSet:
     files: tuple                    # (faculty, file name)
     events: tuple = ()              # timetable bookings: (email, title, start, end)
     failed: frozenset = frozenset()  # rooms whose last timetable import failed
-    session: tuple = ('2027-01-25', '2027-01-29')
+    session: tuple = ('2027-01-25', '2027-01-29')   # the tests' week; DEMO: three weeks
 
     def inventory(self):
         """Stand-in for the app's calendars table."""
@@ -94,14 +94,16 @@ DEMO = SampleSet(
         ('AU', 'arh-an1.csv'),
         ('AU', 'arh-an2.csv'),
     ),
-    # Wednesday afternoon both amphitheatres host studio reviews, so the two
-    # architecture exams of that day both have to fit into 08:00-11:00.
+    # Wednesday 3 February both amphitheatres host studio reviews from 11:00,
+    # so the two architecture exams of that day both fit into 08:00-11:00.
     events=(
-        ('fau-a3@campus.example', 'Proiectare de arhitectura - corectura', '2027-01-27T11:00:00',
-         '2027-01-27T20:00:00'),
-        ('fau-a2@campus.example', 'Proiectare de arhitectura - corectura', '2027-01-27T11:00:00',
-         '2027-01-27T20:00:00'),
+        ('fau-a3@campus.example', 'Proiectare de arhitectura - corectura', '2027-02-03T11:00:00',
+         '2027-02-03T20:00:00'),
+        ('fau-a2@campus.example', 'Proiectare de arhitectura - corectura', '2027-02-03T11:00:00',
+         '2027-02-03T20:00:00'),
     ),
+    # A three-week winter session; each series sits one exam every 4-5 days.
+    session=('2027-01-25', '2027-02-14'),
 )
 
 
