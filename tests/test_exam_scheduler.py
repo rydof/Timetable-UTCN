@@ -286,6 +286,35 @@ def test_favourite_shared_room_still_wins():
     assert placed(solve(p)) == {1: ('08:00-11:00', 1)}
 
 
+def test_two_short_parts_of_a_series_share_one_room_one_after_the_other():
+    halves = [exam(1, 'Fizica', 'P. Pop', groups=('G1', 'G2'), students=39, spacing=1, duration=90),
+              exam(2, 'Fizica', 'P. Pop', groups=('G3', 'G4'), students=39, spacing=1, duration=90)]
+    assert len(set(placed(solve(problem(halves, rooms(80, 80)))).values())) == 1   # one interval, one room
+
+
+def test_two_long_parts_of_a_series_take_consecutive_intervals_in_one_room():
+    halves = [exam(1, 'Fizica', 'P. Pop', groups=('G1', 'G2'), students=39, spacing=1),
+              exam(2, 'Fizica', 'P. Pop', groups=('G3', 'G4'), students=39, spacing=1)]
+    places = placed(solve(problem(halves, rooms(80, 80))))
+    assert places[1][1] == places[2][1]                              # the same room
+    assert sorted(slot for slot, _ in places.values()) == ['08:00-11:00', '11:00-14:00']
+
+
+def test_long_parts_run_side_by_side_rather_than_reach_into_the_evening():
+    halves = [exam(1, 'Fizica', 'P. Pop', groups=('G1',), students=39),
+              exam(2, 'Fizica', 'P. Pop', groups=('G2',), students=39)]
+    p = problem(halves, rooms(80, 80), slots=['14:00-17:00', '17:00-20:00'])
+    assert {slot for slot, _ in placed(solve(p)).values()} == {'14:00-17:00'}
+
+
+def test_consecutive_means_one_interval_ends_where_the_next_begins():
+    halves = [exam(1, 'Fizica', 'P. Pop', groups=('G1',), students=39),
+              exam(2, 'Fizica', 'P. Pop', groups=('G2',), students=39)]
+    gap = problem(halves, rooms(80, 80), slots=['08:00-11:00', '12:00-15:00'])
+    places = placed(solve(gap))                                      # no consecutive pair: earliest wins
+    assert {slot for slot, _ in places.values()} == {'08:00-11:00'}
+
+
 # ── Reasons and invalid pins ─────────────────────────────────────────────
 
 def test_reason_names_the_group_with_an_exam_in_every_free_interval():
@@ -783,12 +812,17 @@ def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
     for faculty in ('AC', 'IE', 'AU'):
         exams += call(demo_client, faculty, f'/sessions/{demo_session(demo_client, faculty)}')[1]['exams']
     rooms = call(demo_client, 'AC', '/rooms')[1]['rooms']
-    units = {g for e in exams for g in (e['groups'] or [e['series']])}
-    assert len(exams) == 24 and len(units) == 12 and len({e['date'] for e in exams}) == 5
+    # An exam is a subject of a series; two of them sit in two parts (26 rows).
+    # A series counts the groups it lists where it splits, else as one group.
+    subjects = {(e['series'], e['subject']) for e in exams}
+    listed = {s: {g for e in exams if e['series'] == s for g in e['groups']} for s, _ in subjects}
+    groups = sum(len(g) or 1 for g in listed.values())
+    assert len(exams) == 26 and len(subjects) == 24 and groups == 12 and len({e['date'] for e in exams}) == 5
     assert len(rooms) == 8 and all(r['capacity'] and not r['blocked'] for r in rooms)
+    assert {e['series']: e['section'] for e in exams if e['series'].startswith('CTI')} == {'CTI2-A': 'RO', 'CTI2-E': 'EN'}
     # One exam a day per series, about evenly spread over the three weeks.
     for series in {e['series'] for e in exams}:
-        days = sorted(date.fromisoformat(e['date']) for e in exams if e['series'] == series)
+        days = sorted({date.fromisoformat(e['date']) for e in exams if e['series'] == series})
         gaps = [(b - a).days for a, b in zip(days, days[1:])]
         assert min(gaps) >= 4 and max(gaps) <= 5, (series, gaps)
 
@@ -814,18 +848,30 @@ def test_demo_exactly_one_exam_fits_no_room_and_says_why(demo_client):
 
 
 def test_demo_closing_a_room_moves_its_exam_and_keeps_the_fixed_one(demo_client):
-    sid = demo_session(demo_client, 'IE')
-    detail = call(demo_client, 'IE', f'/sessions/{sid}/run', {})[1]['detail']
+    sid = demo_session(demo_client, 'AC')
+    detail = call(demo_client, 'AC', f'/sessions/{sid}/run', {})[1]['detail']
     day = [e for e in detail['exams'] if e['date'] == '2027-01-25']
-    fixed = next(e for e in day if e['series'] == 'IE2')           # Teoria campului electromagnetic
-    moved = next(e for e in day if e['series'] == 'ISE2')          # Metode numerice
+    fixed = next(e for e in day if e['series'] == 'CTI2-A')        # Algoritmi fundamentali
+    moved = next(e for e in day if e['series'] == 'CTI2-E')        # Fundamental algorithms
     assert fixed['assignment']['room_id'] != moved['assignment']['room_id']
-    call(demo_client, 'IE', f'/sessions/{sid}/exams/{fixed["id"]}/pin', dict(fixed['assignment']))
-    call(demo_client, 'IE', f'/rooms/{moved["assignment"]["room_id"]}', {'blocked': True})
-    after = {e['id']: e['assignment'] for e in call(demo_client, 'IE', f'/sessions/{sid}/run', {})[1]['detail']['exams']}
+    call(demo_client, 'AC', f'/sessions/{sid}/exams/{fixed["id"]}/pin', dict(fixed['assignment']))
+    call(demo_client, 'AC', f'/rooms/{moved["assignment"]["room_id"]}', {'blocked': True})
+    after = {e['id']: e['assignment'] for e in call(demo_client, 'AC', f'/sessions/{sid}/run', {})[1]['detail']['exams']}
     assert (after[fixed['id']]['slot'], after[fixed['id']]['room_id']) == (
         fixed['assignment']['slot'], fixed['assignment']['room_id'])
     assert after[moved['id']] and after[moved['id']]['room_id'] != moved['assignment']['room_id']
+
+
+def test_demo_split_series_sit_their_parts_one_after_the_other_in_one_room(demo_client):
+    # Two 90-minute parts share one interval; two 3-hour parts take two in a row.
+    for faculty, subject, places in (('AC', 'Baze de date', {('08:00-11:00', '08:00-09:30'),
+                                                             ('08:00-11:00', '09:30-11:00')}),
+                                     ('IE', 'Electronica', {('08:00-11:00', None), ('11:00-14:00', None)})):
+        sid = demo_session(demo_client, faculty)
+        parts = [e['assignment'] for e in call(demo_client, faculty, f'/sessions/{sid}/run', {})[1]['detail']['exams']
+                 if e['subject'] == subject]
+        assert len({p['room_id'] for p in parts}) == 1, subject
+        assert {(p['slot'], p['sub_slot']) for p in parts} == places, subject
 
 
 def test_a_room_confirmed_by_another_faculty_cannot_be_fixed_at_that_interval(client):

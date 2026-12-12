@@ -89,8 +89,8 @@ DEMO = SampleSet(
     ),
     files=(
         ('AC', 'ac-cti-an2-seria-a.csv'),
+        ('AC', 'ac-cti-an2-english.csv'),
         ('IE', 'ie-an2-inginerie-electrica.csv'),
-        ('IE', 'ie-an2-ise.csv'),
         ('AU', 'arh-an1.csv'),
         ('AU', 'arh-an2.csv'),
     ),

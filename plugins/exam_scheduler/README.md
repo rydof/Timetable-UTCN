@@ -138,7 +138,10 @@ Room names in reasons are short: "Aula A1 (DAIC)" rather than
 Objective, strictly in order: most exams scheduled → most exams in a favourite
 room (so a favourite ticked after a run moves the exam there) → fewest moves
 against the previous run → avoid evening (17:00–20:00)
-when a daytime slot fits → fewest 3-hour room blocks opened → own rooms before rooms other
+when a daytime slot fits → the parts of a split series (same subject, professor
+and day, different groups) one after the other in one room: short parts in
+one interval, parts of a whole interval each in consecutive intervals (else
+side by side in two rooms) → fewest 3-hour room blocks opened → own rooms before rooms other
 faculties also list (so whoever plans first leaves the shared halls free) → fewest wasted
 seats → earlier intervals first (08:00 → 11:00 → 14:00 → 17:00).
 Solved per day with OR-Tools CP-SAT (5 s limit per day).
@@ -217,11 +220,13 @@ The database is `data/exam-demo.db`, kept between restarts (rooms, faculties,
 favourites, sessions). The first start fills it with eight real UTCN rooms for
 AC, IE and Architecture (AU), P03 and the Instalatii aula shared by AC and IE,
 a simulated Timetable (amphitheatres A2 and A3 busy on 3 February from 11:00)
-and five series files built from real AC, IE and FAU timetables (Session → "Load
+and five series files built from real AC (Romanian and English lines), IE and
+FAU timetables (Session → "Load
 demo files"). `demo_files/README.md` walks through the four demonstration
 scenarios, in a three-week session (25 January – 14 February 2027): 24
 exams, 12 groups, 8 rooms and 5 exam days; a 75 and a 60 in the
-same interval; an exam that fits no room; and closing a room. A database made
+same interval; an exam that fits no room; and closing a room. Two series
+split one exam: in two short parts, and in two long ones. A database made
 before these files has the old rooms: start it with `--fresh`.
 
 ## Files

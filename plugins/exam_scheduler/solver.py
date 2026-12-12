@@ -21,11 +21,14 @@ Objective, strictly in this order (lexicographic weights):
   2. most exams in a favourite room
   3. fewest moves against the previous run
   4. avoid the evening interval when a daytime one fits
-  5. fewest 3-hour room blocks opened
-  6. own rooms before rooms other faculties also list (an early faculty
+  5. parts of one exam (a series split by groups: same subject, professor
+     and day) one after the other in the same room, as the professor would
+     sit them: short parts in one interval, long ones in consecutive ones
+  6. fewest 3-hour room blocks opened
+  7. own rooms before rooms other faculties also list (an early faculty
      leaves the shared halls to the others)
-  7. fewest wasted seats (best fit keeps big rooms for big series)
-  8. earlier intervals first
+  8. fewest wasted seats (best fit keeps big rooms for big series)
+  9. earlier intervals first
 """
 from __future__ import annotations
 
@@ -180,6 +183,34 @@ def validate_pins(problem):
     return list(invalid.values())
 
 
+def _consecutive_parts(model, problem, exams, x):
+    """Indicators, one per placement of two parts of a split exam (same
+    subject and professor, no common group) one after the other in one room:
+    in one interval (short parts, packed) or in two where the second starts
+    as the first ends."""
+    bounds = {s: parse_slot(s) for s in problem.slots}
+    follows = [(a, b) for a in problem.slots for b in problem.slots
+               if a == b or (bounds[a] and bounds[b] and bounds[a][1] == bounds[b][0])]
+    rooms = {room_id for (_, _, room_id) in x}
+    result = []
+    for i, first in enumerate(exams):
+        for second in exams[i + 1:]:
+            if (first.subject_key, first.professor_key) != (second.subject_key, second.professor_key) \
+                    or set(first.groups) & set(second.groups):
+                continue
+            for a, b in follows:
+                for room_id in rooms:
+                    for one, two in ((first, second),) if a == b else ((first, second), (second, first)):
+                        lit_a, lit_b = x.get((one.id, a, room_id)), x.get((two.id, b, room_id))
+                        if lit_a is None or lit_b is None:
+                            continue
+                        both = model.NewBoolVar('')
+                        model.AddImplication(both, lit_a)
+                        model.AddImplication(both, lit_b)
+                        result.append(both)
+    return result
+
+
 def _solve_day(problem, exams, time_limit, workers):
     """Returns (chosen {exam_id: (slot, room_id)}, optimal) or None if infeasible."""
     model = cp_model.CpModel()
@@ -265,14 +296,17 @@ def _solve_day(problem, exams, time_limit, workers):
                 if s1 != s2 and r1 != r2:
                     model.AddBoolOr([ind1.Not(), ind2.Not()])
 
+    together = _consecutive_parts(model, problem, exams, x)
+
     # Lexicographic weights (strict order):
-    # 1. count, 2. fav, 3. keep, 4. -evening, 5. -room_blocks, 6. -shared, 7. -waste, 8. -early
+    # 1. count, 2. fav, 3. keep, 4. -evening, 5. together, 6. -room_blocks, 7. -shared, 8. -waste, 9. -early
     # (a favourite ticked after a run must win over staying where it was)
     max_early = len(exams) * max(len(problem.slots) - 1, 1)
     w_waste = max_early + 1
     w_share = max_waste * w_waste + max_early + 1
     w_block = max_share * w_share + w_share
-    w_eve = len(room_blocks) * w_block + w_block
+    w_tog = len(room_blocks) * w_block + w_block
+    w_eve = len(together) * w_tog + w_tog
     w_keep = len(evening) * w_eve + w_eve
     w_fav = len(keep) * w_keep + w_keep
     w_count = len(fav) * w_fav + w_fav
@@ -281,6 +315,7 @@ def _solve_day(problem, exams, time_limit, workers):
         + w_keep * sum(keep)
         + w_fav * sum(fav)
         - w_eve * sum(evening)
+        + w_tog * sum(together)
         - w_block * sum(room_blocks)
         - w_share * sum(others * literal for others, literal in share)
         - w_waste * sum(extra * literal for extra, literal in waste)
