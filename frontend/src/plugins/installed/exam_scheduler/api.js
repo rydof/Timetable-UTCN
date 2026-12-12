@@ -10,6 +10,12 @@ export function getScenarioCsvUrl(scenarioId) {
   return `${BASE}/scenarios/${encodeURIComponent(scenarioId)}/csv`
 }
 
+export async function fetchCampusRooms(limit = 36) {
+  const res = await fetch(`${BASE}/campus-rooms?limit=${encodeURIComponent(limit)}`)
+  const data = await res.json()
+  return { ok: res.ok, status: res.status, data }
+}
+
 export async function validateData(payload) {
   const res = await fetch(`${BASE}/validate`, {
     method: 'POST',

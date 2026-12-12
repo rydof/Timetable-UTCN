@@ -1,6 +1,7 @@
 from flask import Blueprint, Response, jsonify, request
 
 from plugins.installed.exam_scheduler import availability as avail_mod
+from plugins.installed.exam_scheduler.room_catalog import load_campus_rooms
 from plugins.installed.exam_scheduler.solver import solve_schedule
 from plugins.installed.exam_scheduler.synthetic_data import (
     exams_to_csv,
@@ -17,7 +18,7 @@ bp = Blueprint('plugin_exam_scheduler', __name__)
 
 def _extract_payload(body):
     if not isinstance(body, dict):
-        return None, [{'scope': 'payload', 'field': 'body', 'message': 'Corpul cererii trebuie să fie un obiect JSON.'}]
+        return None, [{'scope': 'payload', 'field': 'body', 'message': 'Request body must be a JSON object.'}]
     if isinstance(body.get('text'), str):
         parsed, parse_errors = parse_payload_text(body['text'], fmt=body.get('format', 'auto'))
         if parsed is None:
@@ -39,14 +40,21 @@ def get_scenarios():
 def get_scenario_csv(scenario_id):
     sc = get_scenario(scenario_id)
     if sc is None:
-        return jsonify({'error': 'Scenariul nu a fost găsit.'}), 404
+        return jsonify({'error': 'Scenario not found.'}), 404
     csv_text = exams_to_csv(sc['exams'])
     return Response(
-        '\ufeff' + csv_text,
+        csv_text,
         status=200,
         mimetype='text/csv; charset=utf-8',
-        headers={'Content-Disposition': f'attachment; filename="examene_{scenario_id}.csv"'},
+        headers={'Content-Disposition': f'attachment; filename="exams_{scenario_id}.csv"'},
     )
+
+
+@bp.route('/campus-rooms', methods=['GET'])
+def get_campus_rooms():
+    limit = request.args.get('limit', default=36, type=int)
+    rooms = load_campus_rooms(limit=limit)
+    return jsonify({'rooms': rooms})
 
 
 @bp.route('/validate', methods=['POST'])
@@ -67,11 +75,11 @@ def availability_endpoint():
     start_s = (request.args.get('from') or '').strip()
     end_s = (request.args.get('to') or '').strip()
     if not start_s or not end_s:
-        return jsonify({'error': 'Parametrii "from" și "to" (YYYY-MM-DD) sunt obligatorii.'}), 400
+        return jsonify({'error': 'Query parameters "from" and "to" (YYYY-MM-DD) are required.'}), 400
     try:
         res = avail_mod.fetch_live_availability(start_s, end_s)
     except ValueError:
-        return jsonify({'error': 'Interval de date invalid.'}), 400
+        return jsonify({'error': 'Invalid date range.'}), 400
     return jsonify(res)
 
 
@@ -107,6 +115,7 @@ def solve_endpoint():
         rooms=norm['rooms'],
         calendar=cal,
         pins=body.get('pins') or [],
+        rejections=body.get('rejections') or [],
         previous_schedule=body.get('previous_schedule'),
         time_limit_sec=float(body.get('time_limit_sec', 2.0)),
     )
@@ -117,9 +126,9 @@ def solve_endpoint():
 
 PLUGIN = {
     'id': 'exam_scheduler',
-    'name': 'Planificator Sesiune Examene',
-    'description': 'Planificator exact (Branch-and-Bound) pentru programarea sesiunii de examene.',
-    'version': '1.0.0',
+    'name': 'Exam Session Scheduler',
+    'description': 'Exact room and 3-hour slot scheduler for pre-assigned exam days, supporting multi-room splits, spaced seating, professor feedback, and pinning.',
+    'version': '2.0.0',
     'default_enabled': True,
     'has_frontend': True,
     'blueprint': bp,

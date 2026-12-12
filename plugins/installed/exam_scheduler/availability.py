@@ -67,7 +67,7 @@ def fetch_live_availability(start_date_str, end_date_str, fetcher=None, room_ids
             err_msg = (
                 data.get('error')
                 if isinstance(data, dict) and data.get('error')
-                else f'Disponibilitatea live nu a putut fi verificată (HTTP {status_code}).'
+                else f'Live room availability could not be verified (HTTP {status_code}).'
             )
             for d in chunk_days:
                 unverified_intervals.append({
@@ -88,14 +88,14 @@ def fetch_live_availability(start_date_str, end_date_str, fetcher=None, room_ids
                 continue
             rm = str(ev.get('room') or '').strip()
             d_s, s_hm = _extract_hhmm(ev.get('start'))
-            d_e, e_hm = _extract_hhmm(ev.get('end'))
+            _, e_hm = _extract_hhmm(ev.get('end'))
             if rm and d_s and s_hm and e_hm:
                 reservations.append({
                     'room_id': rm,
                     'date': d_s,
                     'start': s_hm,
                     'end': e_hm,
-                    'reason': str(ev.get('title') or ev.get('subject') or 'Rezervare existentă'),
+                    'reason': str(ev.get('title') or ev.get('subject') or 'Existing calendar booking'),
                 })
 
         if not calendars:
@@ -105,7 +105,7 @@ def fetch_live_availability(start_date_str, end_date_str, fetcher=None, room_ids
                     'date': d,
                     'start': '00:00',
                     'end': '24:00',
-                    'reason': 'Nu există calendare verificate pentru acest interval.',
+                    'reason': 'No verified room calendars exist for this date range.',
                 })
             chunk_reports.append({'from': c_from, 'to': c_to, 'status': status_code, 'verified': False})
             continue
@@ -134,7 +134,7 @@ def fetch_live_availability(start_date_str, end_date_str, fetcher=None, room_ids
                         'date': d,
                         'start': '00:00',
                         'end': '24:00',
-                        'reason': f'Disponibilitatea sălii {rm} este neverificată ({f_status or "necunoscut"}).',
+                        'reason': f'Room {rm} has unverified calendar freshness ({f_status or "unknown"}).',
                     })
 
         if room_ids:
@@ -146,7 +146,7 @@ def fetch_live_availability(start_date_str, end_date_str, fetcher=None, room_ids
                             'date': d,
                             'start': '00:00',
                             'end': '24:00',
-                            'reason': f'Sala {rm_id} nu are calendar verificat în /availability-data.json.',
+                            'reason': f'Room {rm_id} does not have a verified calendar in /availability-data.json.',
                         })
 
         chunk_reports.append({'from': c_from, 'to': c_to, 'status': status_code, 'verified': True})

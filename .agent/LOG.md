@@ -33,3 +33,9 @@ did: Implemented exam_scheduler backend (validator, availability, synthetic_data
 files: plugins/installed/exam_scheduler/*, frontend/src/plugins/installed/exam_scheduler/*, tests/test_exam_scheduler_*.py, frontend/src/__tests__/exam-scheduler.test.jsx
 tests: .venv/bin/pytest -q → 196 passed; vitest exam-scheduler+plugins+admin-workspace → 12 passed; vite build → ok
 next: Ready for review on feat/exam-scheduler
+
+## 2026-12-12 13:57 | Gemini 4 Carbon (Medium) | Exam Scheduler v2 (Client Requirements + English UI)
+did: Added room_catalog.py (4-tier capacity discovery + proximity), updated validator/solver/synthetic_data/plugin for fixed exam days, 3h slots from 08:00, same-building proximal multi-room, spaced seating, professor rejections, pinning, and redesigned English UI
+files: plugins/installed/exam_scheduler/*, frontend/src/plugins/installed/exam_scheduler/*, tests/test_exam_scheduler_*.py, frontend/src/__tests__/exam-scheduler.test.jsx
+tests: .venv/bin/pytest -q → 194 passed; vitest exam-scheduler+plugins+admin-workspace → 12 passed; vite build → ok
+next: Pushed to origin/feat/exam-scheduler; Flask & Vite daemons running

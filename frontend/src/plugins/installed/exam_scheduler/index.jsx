@@ -4,7 +4,7 @@ export default {
   id: 'exam_scheduler',
   navTab: {
     id: 'exam-scheduler',
-    label: 'Sesiune Examene',
+    label: 'Exam Session',
     icon: 'calendar'
   },
   TabComponent: ExamSchedulerTab
