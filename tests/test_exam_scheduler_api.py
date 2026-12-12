@@ -47,11 +47,43 @@ def test_scenarios_csv_and_campus_rooms_endpoints(client):
 
     assert client.get('/api/plugins/exam_scheduler/scenarios/unknown/csv').status_code == 404
 
-    rooms_res = client.get('/api/plugins/exam_scheduler/campus-rooms?limit=10')
+    rooms_res = client.get('/api/plugins/exam_scheduler/campus-rooms')
     assert rooms_res.status_code == 200
     rooms = rooms_res.get_json()['rooms']
-    assert len(rooms) > 0
+    assert len(rooms) > 40
+    buildings = {r['building'] for r in rooms}
+    assert len(buildings) >= 4
     assert all(r['capacity'] > 0 and r['capacity_source'] for r in rooms)
+
+
+def test_rooms_config_persists_faculty_rules_and_custom_rooms(client):
+    res0 = client.get('/api/plugins/exam_scheduler/rooms-config')
+    assert res0.status_code == 200
+    data0 = res0.get_json()
+    assert 'AC' in data0['faculties']
+    assert len(data0['campus_rooms']) > 40
+
+    put_res = client.put('/api/plugins/exam_scheduler/rooms-config', json={
+        'faculties': ['AC', 'ETTI', 'MECH'],
+        'rooms': [
+            {
+                'id': 'CUSTOM-99',
+                'building': 'Baritiu',
+                'capacity': 55,
+                'allowed_faculties': ['MECH'],
+                'custom': True,
+            }
+        ],
+    })
+    assert put_res.status_code == 200
+    assert put_res.get_json()['ok'] is True
+
+    res1 = client.get('/api/plugins/exam_scheduler/rooms-config')
+    data1 = res1.get_json()
+    assert data1['faculties'] == ['AC', 'ETTI', 'MECH']
+    custom = next((r for r in data1['campus_rooms'] if r['id'] == 'CUSTOM-99'), None)
+    assert custom is not None
+    assert custom['allowed_faculties'] == ['MECH']
 
 
 def test_validate_endpoint_json_csv_and_missing_capacity_enrichment(client):

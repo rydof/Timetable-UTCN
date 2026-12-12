@@ -295,4 +295,33 @@ describe('ExamSchedulerTab (English v2 UI)', () => {
       expect(screen.queryByText(/Room P03 is closed/)).toBeNull()
     })
   })
+
+  it('edits room faculty access, adds a room, and saves via PUT /rooms-config', async () => {
+    let savedPayload = null
+    global.fetch = vi.fn(async (url, init) => {
+      if (String(url).endsWith('/scenarios')) {
+        return { ok: true, status: 200, json: async () => ({ scenarios: [BASE_SCENARIO] }) }
+      }
+      if (String(url).endsWith('/rooms-config') && init?.method === 'PUT') {
+        savedPayload = JSON.parse(init.body)
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      }
+      if (String(url).endsWith('/rooms-config')) {
+        return { ok: true, status: 200, json: async () => ({ faculties: ['AC', 'ETTI'], room_overrides: {} }) }
+      }
+      return { ok: false, status: 500, json: async () => ({}) }
+    })
+
+    render(<ExamSchedulerTab />)
+    await screen.findByText('Standard Session (Multi-Room & Spacing)')
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Rooms & Faculty Access' }))
+    fireEvent.change(screen.getByLabelText('New room ID'), { target: { value: 'B-999' } })
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Room' }))
+    await screen.findByText('B-999')
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Room & Faculty Rules/ }))
+    await screen.findByText(/Room & faculty rules saved to database/)
+    expect(savedPayload.rooms.some((r) => r.id === 'B-999')).toBe(true)
+  })
 })

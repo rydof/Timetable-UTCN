@@ -3,18 +3,18 @@ import csv
 import io
 
 BASE_ROOMS = [
-    {'id': 'BT-501', 'building': 'Baritiu', 'capacity': 30, 'equipment': ['projector', 'whiteboard'], 'closed': False},
-    {'id': 'BT-502', 'building': 'Baritiu', 'capacity': 35, 'equipment': ['projector', 'whiteboard'], 'closed': False},
-    {'id': 'BT-503', 'building': 'Baritiu', 'capacity': 60, 'equipment': ['projector', 'audio_system'], 'closed': False},
-    {'id': 'P03', 'building': 'Baritiu', 'capacity': 80, 'equipment': ['projector', 'microphone', 'audio_system'], 'closed': False},
-    {'id': 'Obs-202', 'building': 'Observator', 'capacity': 45, 'equipment': ['projector', 'computers'], 'closed': False},
-    {'id': 'Obs-203', 'building': 'Observator', 'capacity': 45, 'equipment': ['projector', 'computers'], 'closed': False},
-    {'id': 'Obs-204', 'building': 'Observator', 'capacity': 55, 'equipment': ['projector', 'whiteboard'], 'closed': False},
-    {'id': 'Obs-515', 'building': 'Observator', 'capacity': 50, 'equipment': ['projector', 'microphone'], 'closed': False},
-    {'id': 'Doro-D01', 'building': 'Dorobantilor', 'capacity': 90, 'equipment': ['projector', 'microphone', 'audio_system'], 'closed': False},
-    {'id': 'Doro-103', 'building': 'Dorobantilor', 'capacity': 40, 'equipment': ['projector', 'whiteboard'], 'closed': False},
-    {'id': 'Doro-105', 'building': 'Dorobantilor', 'capacity': 40, 'equipment': ['projector', 'whiteboard'], 'closed': False},
-    {'id': 'Doro-107', 'building': 'Dorobantilor', 'capacity': 35, 'equipment': ['projector'], 'closed': False},
+    {'id': 'BT-501', 'building': 'Baritiu', 'capacity': 30, 'equipment': ['projector', 'whiteboard'], 'allowed_faculties': ['AC'], 'closed': False},
+    {'id': 'BT-502', 'building': 'Baritiu', 'capacity': 35, 'equipment': ['projector', 'whiteboard'], 'allowed_faculties': ['AC'], 'closed': False},
+    {'id': 'BT-503', 'building': 'Baritiu', 'capacity': 60, 'equipment': ['projector', 'audio_system'], 'allowed_faculties': ['AC', 'ETTI'], 'closed': False},
+    {'id': 'P03', 'building': 'Baritiu', 'capacity': 80, 'equipment': ['projector', 'microphone', 'audio_system'], 'allowed_faculties': [], 'closed': False},
+    {'id': 'Obs-202', 'building': 'Observator', 'capacity': 45, 'equipment': ['projector', 'computers'], 'allowed_faculties': ['ETTI', 'AC'], 'closed': False},
+    {'id': 'Obs-203', 'building': 'Observator', 'capacity': 45, 'equipment': ['projector', 'computers'], 'allowed_faculties': ['ETTI', 'AC'], 'closed': False},
+    {'id': 'Obs-204', 'building': 'Observator', 'capacity': 55, 'equipment': ['projector', 'whiteboard'], 'allowed_faculties': ['ETTI'], 'closed': False},
+    {'id': 'Obs-515', 'building': 'Observator', 'capacity': 50, 'equipment': ['projector', 'microphone'], 'allowed_faculties': ['ETTI', 'IE'], 'closed': False},
+    {'id': 'Doro-D01', 'building': 'Dorobantilor', 'capacity': 90, 'equipment': ['projector', 'microphone', 'audio_system'], 'allowed_faculties': [], 'closed': False},
+    {'id': 'Doro-103', 'building': 'Dorobantilor', 'capacity': 40, 'equipment': ['projector', 'whiteboard'], 'allowed_faculties': ['IE', 'AC'], 'closed': False},
+    {'id': 'Doro-105', 'building': 'Dorobantilor', 'capacity': 40, 'equipment': ['projector', 'whiteboard'], 'allowed_faculties': ['IE', 'AC'], 'closed': False},
+    {'id': 'Doro-107', 'building': 'Dorobantilor', 'capacity': 35, 'equipment': ['projector'], 'allowed_faculties': ['IE'], 'closed': False},
 ]
 
 BASE_DATES = [

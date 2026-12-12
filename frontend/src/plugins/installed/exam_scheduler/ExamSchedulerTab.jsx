@@ -1,8 +1,10 @@
 import React, { useEffect, useId, useMemo, useState } from 'react'
 import {
   fetchCampusRooms,
+  fetchRoomsConfig,
   fetchScenarios,
   getScenarioCsvUrl,
+  saveRoomsConfig,
   solveSchedule,
   validateData
 } from './api'
@@ -12,7 +14,7 @@ import './exam-scheduler.css'
 const WORKSPACE_TABS = [
   { id: 'board', label: 'Schedule Board' },
   { id: 'exams', label: 'Exams & Rules' },
-  { id: 'rooms', label: 'Rooms & Capacities' },
+  { id: 'rooms', label: 'Rooms & Faculty Access' },
   { id: 'import', label: 'Import & Availability' }
 ]
 
@@ -47,7 +49,13 @@ export default function ExamSchedulerTab() {
   const [validationOkMsg, setValidationOkMsg] = useState('')
   const [pins, setPins] = useState([])
   const [rejections, setRejections] = useState([])
+  const [faculties, setFaculties] = useState(['AC', 'ETTI', 'IE', 'CONS', 'INSTA', 'ARMM', 'IMM', 'IIRMP', 'AIRI', 'CUNBM'])
   const [buildingFilter, setBuildingFilter] = useState('ALL')
+  const [facultyFilter, setFacultyFilter] = useState('ALL')
+  const [newFaculty, setNewFaculty] = useState('')
+  const [newRoom, setNewRoom] = useState({ id: '', building: 'Baritiu', capacity: 40 })
+  const [rulesDirty, setRulesDirty] = useState(false)
+  const [rulesSavedMsg, setRulesSavedMsg] = useState('')
   const [result, setResult] = useState(null)
   const [invalidPins, setInvalidPins] = useState([])
   const [dirty, setDirty] = useState(false)
@@ -73,15 +81,28 @@ export default function ExamSchedulerTab() {
 
   useEffect(() => {
     let mounted = true
-    fetchScenarios()
-      .then(({ ok, data }) => {
-        if (!mounted || !ok || !Array.isArray(data?.scenarios)) return
-        setScenarios(data.scenarios)
-        if (data.scenarios.length > 0) {
-          applyScenario(data.scenarios[0])
+    Promise.all([
+      fetchScenarios().catch(() => ({ ok: false })),
+      fetchRoomsConfig().catch(() => ({ ok: false }))
+    ]).then(([scRes, cfgRes]) => {
+      if (!mounted) return
+      if (cfgRes?.ok && cfgRes.data) {
+        if (Array.isArray(cfgRes.data.faculties) && cfgRes.data.faculties.length) {
+          setFaculties(cfgRes.data.faculties)
         }
-      })
-      .catch(() => {})
+      }
+      if (scRes?.ok && Array.isArray(scRes.data?.scenarios)) {
+        setScenarios(scRes.data.scenarios)
+        if (scRes.data.scenarios.length > 0) {
+          const first = scRes.data.scenarios[0]
+          const overrides = cfgRes?.ok ? cfgRes.data?.room_overrides || {} : {}
+          const mergedRooms = (first.rooms || []).map((rm) =>
+            overrides[rm.id] ? { ...rm, ...overrides[rm.id] } : rm
+          )
+          applyScenario({ ...first, rooms: mergedRooms })
+        }
+      }
+    })
     return () => {
       mounted = false
     }
@@ -90,15 +111,84 @@ export default function ExamSchedulerTab() {
   const handleLoadCampusRooms = async () => {
     setErrorMsg('')
     try {
-      const { ok, data } = await fetchCampusRooms(36)
+      const { ok, data } = await fetchCampusRooms()
       if (ok && Array.isArray(data?.rooms)) {
         setRooms(data.rooms)
+        setBuildingFilter('ALL')
         setDirty(true)
-        setValidationOkMsg(`Loaded ${data.rooms.length} UTCN campus rooms with auto-discovered capacities.`)
+        setValidationOkMsg(`Loaded ${data.rooms.length} UTCN campus rooms across all buildings.`)
       }
     } catch {
       setErrorMsg('Failed to load campus rooms.')
     }
+  }
+
+  const handleSaveRoomsConfig = async () => {
+    setErrorMsg('')
+    setRulesSavedMsg('')
+    try {
+      const { ok } = await saveRoomsConfig({ faculties, rooms })
+      if (ok) {
+        setRulesDirty(false)
+        setRulesSavedMsg('Room & faculty rules saved to database.')
+      } else {
+        setErrorMsg('Failed to save room & faculty rules.')
+      }
+    } catch {
+      setErrorMsg('Network error while saving room & faculty rules.')
+    }
+  }
+
+  const handleAddFaculty = (e) => {
+    e.preventDefault()
+    const code = newFaculty.trim().toUpperCase()
+    if (!code || faculties.includes(code)) return
+    setFaculties((prev) => [...prev, code])
+    setNewFaculty('')
+    setRulesDirty(true)
+  }
+
+  const handleAddRoom = (e) => {
+    e.preventDefault()
+    const rid = newRoom.id.trim()
+    const bld = newRoom.building.trim() || 'Baritiu'
+    const cap = Math.max(1, parseInt(newRoom.capacity, 10) || 40)
+    if (!rid || rooms.some((r) => r.id === rid)) return
+    setRooms((prev) => [
+      {
+        id: rid,
+        building: bld,
+        capacity: cap,
+        capacity_source: 'explicit',
+        capacity_estimated: false,
+        equipment: ['projector'],
+        allowed_faculties: [],
+        closed: false,
+        custom: true
+      },
+      ...prev
+    ])
+    setNewRoom({ id: '', building: bld, capacity: 40 })
+    setDirty(true)
+    setRulesDirty(true)
+  }
+
+  const handleToggleRoomFaculty = (roomId, facCode) => {
+    setRooms((prev) =>
+      prev.map((r) => {
+        if (r.id !== roomId) return r
+        if (facCode === 'ALL') {
+          return { ...r, allowed_faculties: [] }
+        }
+        const cur = Array.isArray(r.allowed_faculties) ? r.allowed_faculties : []
+        const next = cur.includes(facCode)
+          ? cur.filter((f) => f !== facCode)
+          : [...cur, facCode]
+        return { ...r, allowed_faculties: next }
+      })
+    )
+    setDirty(true)
+    setRulesDirty(true)
   }
 
   const handleFileUpload = async (e) => {
@@ -272,10 +362,16 @@ export default function ExamSchedulerTab() {
   )
   const visibleRooms = useMemo(
     () =>
-      buildingFilter === 'ALL'
-        ? rooms
-        : rooms.filter((r) => r.building === buildingFilter),
-    [rooms, buildingFilter]
+      rooms.filter((r) => {
+        if (buildingFilter !== 'ALL' && r.building !== buildingFilter) return false
+        if (facultyFilter === 'SHARED') return !(r.allowed_faculties && r.allowed_faculties.length)
+        if (facultyFilter !== 'ALL') {
+          const facs = r.allowed_faculties || []
+          return facs.length === 0 || facs.includes(facultyFilter)
+        }
+        return true
+      }),
+    [rooms, buildingFilter, facultyFilter]
   )
   const closedRooms = useMemo(() => rooms.filter((r) => r.closed), [rooms])
 
@@ -524,6 +620,7 @@ export default function ExamSchedulerTab() {
                 <tr>
                   <th>ID</th>
                   <th>Subject</th>
+                  <th>Faculty</th>
                   <th>Date</th>
                   <th>Professor</th>
                   <th>Students</th>
@@ -537,6 +634,22 @@ export default function ExamSchedulerTab() {
                   <tr key={ex.id}>
                     <th className="mono">{ex.id}</th>
                     <td>{ex.subject}</td>
+                    <td>
+                      <select
+                        aria-label={`Faculty for ${ex.id}`}
+                        value={ex.faculty || ''}
+                        onChange={(e) =>
+                          handleExamChange(ex.id, { faculty: e.target.value })
+                        }
+                      >
+                        <option value="">Any</option>
+                        {faculties.map((f) => (
+                          <option key={f} value={f}>
+                            {f}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
                     <td>
                       <input
                         type="date"
@@ -618,17 +731,88 @@ export default function ExamSchedulerTab() {
               <option value="ALL">All Buildings ({rooms.length})</option>
               {buildings.map((b) => (
                 <option key={b} value={b}>
-                  {b}
+                  {b} ({rooms.filter((r) => r.building === b).length})
                 </option>
               ))}
             </select>
+
+            <label htmlFor={`${baseId}-fac-filter`}>Faculty:</label>
+            <select
+              id={`${baseId}-fac-filter`}
+              value={facultyFilter}
+              onChange={(e) => setFacultyFilter(e.target.value)}
+            >
+              <option value="ALL">All Faculties</option>
+              <option value="SHARED">Shared Only</option>
+              {faculties.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="btn primary"
+              onClick={handleSaveRoomsConfig}
+            >
+              {rulesDirty ? 'Save Room & Faculty Rules •' : 'Save Room & Faculty Rules'}
+            </button>
+          </div>
+
+          {rulesSavedMsg && (
+            <div className="es-alert es-alert-ok" role="status">
+              {rulesSavedMsg}
+            </div>
+          )}
+
+          <div className="es-inline-forms">
+            <form className="es-inline-form" onSubmit={handleAddFaculty}>
+              <input
+                type="text"
+                placeholder="New faculty (e.g. MECH)"
+                aria-label="New faculty code"
+                value={newFaculty}
+                onChange={(e) => setNewFaculty(e.target.value)}
+              />
+              <button type="submit" className="btn">
+                + Add Faculty
+              </button>
+            </form>
+
+            <form className="es-inline-form" onSubmit={handleAddRoom}>
+              <input
+                type="text"
+                placeholder="Room ID (e.g. B-105)"
+                aria-label="New room ID"
+                value={newRoom.id}
+                onChange={(e) => setNewRoom({ ...newRoom, id: e.target.value })}
+              />
+              <input
+                type="text"
+                placeholder="Building"
+                aria-label="New room building"
+                value={newRoom.building}
+                onChange={(e) => setNewRoom({ ...newRoom, building: e.target.value })}
+              />
+              <input
+                type="number"
+                min={1}
+                aria-label="New room capacity"
+                value={newRoom.capacity}
+                onChange={(e) => setNewRoom({ ...newRoom, capacity: e.target.value })}
+              />
+              <button type="submit" className="btn">
+                + Add Room
+              </button>
+            </form>
           </div>
 
           <div
             className="es-table-wrap"
             tabIndex={0}
             role="region"
-            aria-label="Rooms and capacities"
+            aria-label="Rooms and faculty access"
           >
             <table className="es-table">
               <thead>
@@ -637,43 +821,71 @@ export default function ExamSchedulerTab() {
                   <th>Building</th>
                   <th>Capacity</th>
                   <th>Source</th>
+                  <th>Allowed Faculties</th>
                   <th>Status</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleRooms.map((rm) => (
-                  <tr key={rm.id} className={rm.closed ? 'es-row-closed' : ''}>
-                    <th className="mono">{rm.id}</th>
-                    <td>{rm.building}</td>
-                    <td>
-                      <input
-                        type="number"
-                        min={1}
-                        aria-label={`Capacity for ${rm.id}`}
-                        value={rm.capacity ?? ''}
-                        onChange={(e) =>
-                          handleRoomCapacityChange(rm.id, e.target.value)
-                        }
-                      />
-                    </td>
-                    <td>
-                      <span className="es-badge">
-                        {SOURCE_LABELS[rm.capacity_source] || 'Explicit'}
-                      </span>
-                    </td>
-                    <td>{rm.closed ? 'Closed' : 'Open'}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => handleToggleRoomClosed(rm.id)}
-                      >
-                        {rm.closed ? 'Reopen Room' : 'Close Room'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {visibleRooms.map((rm) => {
+                  const rmFacs = rm.allowed_faculties || []
+                  return (
+                    <tr key={rm.id} className={rm.closed ? 'es-row-closed' : ''}>
+                      <th className="mono">{rm.id}</th>
+                      <td>{rm.building}</td>
+                      <td>
+                        <input
+                          type="number"
+                          min={1}
+                          aria-label={`Capacity for ${rm.id}`}
+                          value={rm.capacity ?? ''}
+                          onChange={(e) =>
+                            handleRoomCapacityChange(rm.id, e.target.value)
+                          }
+                        />
+                      </td>
+                      <td>
+                        <span className="es-badge">
+                          {SOURCE_LABELS[rm.capacity_source] || 'Explicit'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="es-fac-chips">
+                          <button
+                            type="button"
+                            className={'es-mini-btn ' + (rmFacs.length === 0 ? 'is-active' : '')}
+                            onClick={() => handleToggleRoomFaculty(rm.id, 'ALL')}
+                          >
+                            All
+                          </button>
+                          {faculties.map((f) => {
+                            const active = rmFacs.includes(f)
+                            return (
+                              <button
+                                key={f}
+                                type="button"
+                                className={'es-mini-btn ' + (active ? 'is-active' : '')}
+                                onClick={() => handleToggleRoomFaculty(rm.id, f)}
+                              >
+                                {f}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </td>
+                      <td>{rm.closed ? 'Closed' : 'Open'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => handleToggleRoomClosed(rm.id)}
+                        >
+                          {rm.closed ? 'Reopen Room' : 'Close Room'}
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

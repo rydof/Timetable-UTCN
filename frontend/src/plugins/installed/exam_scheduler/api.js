@@ -10,8 +10,25 @@ export function getScenarioCsvUrl(scenarioId) {
   return `${BASE}/scenarios/${encodeURIComponent(scenarioId)}/csv`
 }
 
-export async function fetchCampusRooms(limit = 36) {
-  const res = await fetch(`${BASE}/campus-rooms?limit=${encodeURIComponent(limit)}`)
+export async function fetchCampusRooms(limit = null) {
+  const qs = limit ? `?limit=${encodeURIComponent(limit)}` : ''
+  const res = await fetch(`${BASE}/campus-rooms${qs}`)
+  const data = await res.json()
+  return { ok: res.ok, status: res.status, data }
+}
+
+export async function fetchRoomsConfig() {
+  const res = await fetch(`${BASE}/rooms-config`)
+  const data = await res.json()
+  return { ok: res.ok, status: res.status, data }
+}
+
+export async function saveRoomsConfig(payload) {
+  const res = await fetch(`${BASE}/rooms-config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
   const data = await res.json()
   return { ok: res.ok, status: res.status, data }
 }

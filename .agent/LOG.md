@@ -39,3 +39,9 @@ did: Added room_catalog.py (4-tier capacity discovery + proximity), updated vali
 files: plugins/installed/exam_scheduler/*, frontend/src/plugins/installed/exam_scheduler/*, tests/test_exam_scheduler_*.py, frontend/src/__tests__/exam-scheduler.test.jsx
 tests: .venv/bin/pytest -q → 194 passed; vitest exam-scheduler+plugins+admin-workspace → 12 passed; vite build → ok
 next: Pushed to origin/feat/exam-scheduler; Flask & Vite daemons running
+
+## 2026-12-12 14:04 | Gemini 4 Carbon (Medium) | Multi-Building Rooms & Persistent Faculty Access
+did: Fixed load_campus_rooms AIRI-only truncation (loads all buildings), added faculty-room access constraints in solver/validator/UI, and persisted room/faculty rules via GET/PUT /rooms-config in SQLite plugin_states
+files: plugins/installed/exam_scheduler/*, frontend/src/plugins/installed/exam_scheduler/*, tests/test_exam_scheduler_*.py, frontend/src/__tests__/exam-scheduler.test.jsx
+tests: .venv/bin/pytest -q → 196 passed; vitest exam-scheduler+plugins+admin-workspace → 13 passed; vite build → ok
+next: Pushed to origin/feat/exam-scheduler; Flask & Vite daemons running

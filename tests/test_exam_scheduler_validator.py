@@ -100,13 +100,17 @@ def test_missing_room_capacity_discovery_tiers():
 
 
 def test_load_campus_rooms_returns_enriched_rooms():
-    rooms = load_campus_rooms(limit=15)
+    rooms = load_campus_rooms()
     assert isinstance(rooms, list)
-    assert len(rooms) > 0
-    for rm in rooms:
+    assert len(rooms) > 40
+    buildings = {r['building'] for r in rooms}
+    assert len(buildings) >= 4
+    assert 'Baritiu' in buildings
+    for rm in rooms[:20]:
         assert rm['id']
         assert rm['building']
         assert isinstance(rm['capacity'], int) and rm['capacity'] > 0
+        assert isinstance(rm['allowed_faculties'], list)
         assert rm['capacity_source'] in (
             'explicit',
             'utcn_catalog',

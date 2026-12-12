@@ -311,3 +311,42 @@ def test_all_three_demo_scenarios():
     assert by_id2['EX-01']['room_ids'] == p_ex['room_ids']
     assert by_id2['EX-01']['start'] == p_ex['start']
     assert d_ex['room_ids'][0] not in by_id2[d_ex['exam_id']]['room_ids']
+
+
+def test_faculty_room_access_constraint_and_pin_validation():
+    rooms = [
+        {'id': 'AC-Only', 'building': 'Baritiu', 'capacity': 80, 'equipment': [], 'allowed_faculties': ['AC']},
+        {'id': 'ETTI-Room', 'building': 'Observator', 'capacity': 50, 'equipment': [], 'allowed_faculties': ['ETTI']},
+        {'id': 'Shared-Aula', 'building': 'Dorobantilor', 'capacity': 60, 'equipment': [], 'allowed_faculties': []},
+    ]
+    exams = [
+        {
+            'id': 'E-ETTI',
+            'subject': 'Signal Processing',
+            'faculty': 'ETTI',
+            'date': '2026-06-15',
+            'groups': ['30241'],
+            'professor': 'Prof. ETTI',
+            'students': 45,
+            'duration_minutes': 180,
+            'capacity_multiplier': 1,
+            'allow_multi_room': False,
+            'max_rooms': 1,
+            'required_equipment': [],
+        }
+    ]
+    res = solve_schedule(exams, rooms, _cal(dates=['2026-06-15'], day_start='08:00', day_end='11:00'))
+    assert res['status'] == 'ok'
+    assert res['scheduled'][0]['room_ids'][0] in ('ETTI-Room', 'Shared-Aula')
+
+    # Pinning E-ETTI into AC-Only must fail with 409 invalid_pins
+    bad_pin = [{
+        'exam_id': 'E-ETTI',
+        'date': '2026-06-15',
+        'start': '08:00',
+        'end': '11:00',
+        'room_ids': ['AC-Only'],
+    }]
+    res_bad = solve_schedule(exams, rooms, _cal(dates=['2026-06-15'], day_start='08:00', day_end='11:00'), pins=bad_pin)
+    assert res_bad['status'] == 'invalid_pins'
+    assert 'restricted to faculties' in ' '.join(res_bad['invalid_pins'][0]['reasons']).lower()

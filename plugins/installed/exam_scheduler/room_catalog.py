@@ -5,6 +5,8 @@ from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
+DEFAULT_FACULTIES = ['AC', 'ETTI', 'IE', 'CONS', 'INSTA', 'ARMM', 'IMM', 'IIRMP', 'AIRI', 'CUNBM']
+
 # Curated capacities for well-known UTCN amphitheaters, seminar rooms, and labs.
 _UTCN_ROOM_CAPACITIES = {
     'p03': 120,
@@ -324,8 +326,32 @@ def _extract_short_room_id(nume_sala):
     return last
 
 
-def load_campus_rooms(limit=36):
-    """Load real UTCN campus rooms from publisher CSV / schedule history and enrich missing capacities."""
+def infer_room_faculties(nume_sala='', email_sala='', cladire=''):
+    """Infer allowed faculty codes from publisher CSV metadata; [] means shared / all faculties."""
+    combined = f'{nume_sala} {email_sala} {cladire}'.lower()
+    if any(tok in combined for tok in ('aula', 'conference', 'atrium', 'hub', 'rectorat', 'senat', 'collegium')):
+        return []
+    faculties = []
+    patterns = [
+        ('AC', ('_ac_', ' ac ', '- ac ', 'ac bar', 'ac obs', 'ac doro', 'ac daic')),
+        ('ETTI', ('_etti_', ' etti ', '- etti ')),
+        ('IE', ('_ie_', ' ie ', '- ie ')),
+        ('CONS', ('_cons_', ' cons ', '- cons ', 'constructii')),
+        ('INSTA', ('_insta_', ' insta ', '- insta ', 'instalatii')),
+        ('ARMM', ('_armm_', ' armm ', '- armm ')),
+        ('IMM', ('_imm_', ' imm ', '- imm ')),
+        ('IIRMP', ('_iirmp_', ' iirmp ', '- iirmp ')),
+        ('CUNBM', ('_cunbm_', 'cunbm')),
+        ('AIRI', ('_airi_', ' airi ')),
+    ]
+    for code, needles in patterns:
+        if any(n in combined for n in needles):
+            faculties.append(code)
+    return faculties
+
+
+def load_campus_rooms(limit=None):
+    """Load real UTCN campus rooms across all buildings and enrich missing capacities & faculty rules."""
     history = _load_default_history()
     csv_candidates = [
         Path('Rooms_PUBLISHER_HTML-ICS(in).csv'),
@@ -335,22 +361,19 @@ def load_campus_rooms(limit=36):
     ]
     csv_path = next((p for p in csv_candidates if p.is_file()), None)
 
-    rooms = []
+    by_building = {}
     seen_ids = set()
     if csv_path is not None:
         try:
             with open(csv_path, newline='', encoding='utf-8-sig') as f:
-                reader = csv.DictReader(f)
-                # Prefer delegated/active rooms across diverse buildings first
-                raw_rows = list(reader)
-                raw_rows.sort(key=lambda r: (0 if str(r.get('Optiune_Delegat', '')).upper() == 'TRUE' else 1))
+                raw_rows = list(csv.DictReader(f))
                 for row in raw_rows:
                     nume = (row.get('Nume_Sala') or '').strip()
+                    email = (row.get('Email_Sala') or '').strip()
                     short_rm = _extract_short_room_id(nume)
                     bld = canonical_building_name(row.get('Cladire'), nume)
                     if not short_rm:
                         continue
-                    # Disambiguate rooms across buildings if same room number exists
                     rm_id = short_rm if short_rm not in seen_ids else f'{bld[:3]}-{short_rm}'
                     if rm_id in seen_ids:
                         continue
@@ -367,19 +390,41 @@ def load_campus_rooms(limit=36):
                             'building': bld,
                             'capacity': None,
                             'equipment': eq,
+                            'allowed_faculties': infer_room_faculties(nume, email, row.get('Cladire') or ''),
                             'closed': False,
                         },
                         history_schedule=history,
                     )
-                    rooms.append(enriched)
-                    if limit and len(rooms) >= limit:
-                        break
+                    by_building.setdefault(bld, []).append(enriched)
         except Exception:
             pass
 
+    rooms = []
+    if by_building:
+        if limit is None:
+            for bld in sorted(by_building.keys()):
+                rooms.extend(by_building[bld])
+        else:
+            # Round-robin across buildings so a limited sample always includes all buildings
+            queues = [list(by_building[b]) for b in sorted(by_building.keys())]
+            while len(rooms) < limit and any(queues):
+                for q in queues:
+                    if q and len(rooms) < limit:
+                        rooms.append(q.pop(0))
+
     if not rooms:
-        # Fallback if CSV is unavailable
-        for rm_id, bld in [('P03', 'Baritiu'), ('40', 'Baritiu'), ('BT 502', 'Baritiu'), ('D01', 'Dorobantilor')]:
-            rooms.append(enrich_room({'id': rm_id, 'building': bld, 'equipment': ['projector'], 'closed': False}))
+        for rm_id, bld, facs in [
+            ('P03', 'Baritiu', ['AC']),
+            ('40', 'Baritiu', ['AC']),
+            ('BT 502', 'Baritiu', ['AC']),
+            ('D01', 'Dorobantilor', ['AC', 'ETTI']),
+        ]:
+            rooms.append(enrich_room({
+                'id': rm_id,
+                'building': bld,
+                'equipment': ['projector'],
+                'allowed_faculties': facs,
+                'closed': False,
+            }))
 
     return rooms

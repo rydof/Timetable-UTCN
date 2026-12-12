@@ -92,7 +92,10 @@ export default function ScheduleView({
                               }
                             >
                               <div className="es-card-top">
-                                <span className="es-exam-id mono">{item.exam_id}</span>
+                                <span className="es-exam-id mono">
+                                  {item.exam_id}
+                                  {item.faculty ? ` · ${item.faculty}` : ''}
+                                </span>
                                 <div className="es-badges">
                                   {isPinned && (
                                     <span className="es-badge es-badge-pin">Pinned</span>

@@ -19,6 +19,14 @@ def _overlaps(s1, e1, s2, e2):
     return s1 < e2 and s2 < e1
 
 
+def _room_allows_faculty(room, exam_faculty):
+    fac = str(exam_faculty or '').strip().upper()
+    allowed = [str(f).strip().upper() for f in (room.get('allowed_faculties') or []) if str(f).strip()]
+    if not fac or not allowed:
+        return True
+    return fac in allowed
+
+
 def _build_interval_maps(calendar):
     room_res = defaultdict(list)
     for r in calendar.get('room_reservations') or []:
@@ -141,7 +149,10 @@ def _validate_pins(pins, exam_by_id, room_by_id, dates_set, day_start_m, day_end
                     f'({mult}x spacing), but {exam["students"]} students are enrolled.'
                 )
             req_eq = set(exam.get('required_equipment') or [])
+            ex_fac = exam.get('faculty') or ''
             for r in rooms_objs:
+                if not _room_allows_faculty(r, ex_fac):
+                    reasons.append(f'Room {r["id"]} is restricted to faculties {", ".join(r["allowed_faculties"])}, so {ex_fac} cannot take exams there.')
                 missing_eq = req_eq - set(r.get('equipment') or [])
                 if missing_eq:
                     reasons.append(f'Room {r["id"]} is missing required equipment: {", ".join(sorted(missing_eq))}.')
@@ -244,8 +255,13 @@ def _compute_static_domain(exam, rooms, day_start_m, day_end_m, block_m,
     if not open_rooms:
         return [], ['All rooms are currently closed.']
 
+    ex_fac = exam.get('faculty') or ''
+    fac_rooms = [r for r in open_rooms if _room_allows_faculty(r, ex_fac)]
+    if not fac_rooms:
+        return [], [f'No open room is permitted for faculty {ex_fac}.']
+
     req_eq = set(exam.get('required_equipment') or [])
-    eq_rooms = [r for r in open_rooms if req_eq <= set(r.get('equipment') or [])]
+    eq_rooms = [r for r in fac_rooms if req_eq <= set(r.get('equipment') or [])]
     if not eq_rooms:
         return [], [f'No open room has the required equipment: {", ".join(sorted(req_eq))}.']
 
@@ -655,6 +671,7 @@ def solve_schedule(exams, rooms, calendar, pins=None, rejections=None, previous_
         scheduled_out.append({
             'exam_id': eid,
             'subject': ex['subject'],
+            'faculty': ex.get('faculty') or '',
             'groups': ex['groups'],
             'professor': ex['professor'],
             'students': ex['students'],
@@ -689,6 +706,7 @@ def solve_schedule(exams, rooms, calendar, pins=None, rejections=None, previous_
         unscheduled_out.append({
             'exam_id': eid,
             'subject': ex['subject'],
+            'faculty': ex.get('faculty') or '',
             'date': ex['date'],
             'groups': ex['groups'],
             'professor': ex['professor'],

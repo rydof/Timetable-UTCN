@@ -1,7 +1,12 @@
 from flask import Blueprint, Response, jsonify, request
 
+from plugins import get_plugin_manager
 from plugins.installed.exam_scheduler import availability as avail_mod
-from plugins.installed.exam_scheduler.room_catalog import load_campus_rooms
+from plugins.installed.exam_scheduler.room_catalog import (
+    DEFAULT_FACULTIES,
+    enrich_room,
+    load_campus_rooms,
+)
 from plugins.installed.exam_scheduler.solver import solve_schedule
 from plugins.installed.exam_scheduler.synthetic_data import (
     exams_to_csv,
@@ -50,11 +55,114 @@ def get_scenario_csv(scenario_id):
     )
 
 
+def _read_persisted_config():
+    mgr = get_plugin_manager()
+    if mgr is None:
+        return {'faculties': list(DEFAULT_FACULTIES), 'room_overrides': {}}
+    meta = mgr.get_plugin('exam_scheduler') or {}
+    settings = meta.get('settings') or {}
+    faculties = settings.get('faculties')
+    if not isinstance(faculties, list) or not faculties:
+        faculties = list(DEFAULT_FACULTIES)
+    overrides = settings.get('room_overrides')
+    if not isinstance(overrides, dict):
+        overrides = {}
+    return {'faculties': faculties, 'room_overrides': overrides}
+
+
+def _apply_overrides(rooms, include_custom=False):
+    cfg = _read_persisted_config()
+    overrides = cfg['room_overrides']
+    out = []
+    seen = set()
+    for rm in rooms:
+        rid = rm.get('id')
+        seen.add(rid)
+        ov = overrides.get(rid)
+        if isinstance(ov, dict):
+            merged = dict(rm)
+            for k in ('building', 'capacity', 'capacity_source', 'capacity_estimated', 'equipment', 'allowed_faculties', 'closed'):
+                if k in ov and ov[k] is not None:
+                    merged[k] = ov[k]
+            out.append(merged)
+        else:
+            out.append(rm)
+    if include_custom:
+        for rid, ov in overrides.items():
+            if rid not in seen and isinstance(ov, dict) and ov.get('custom'):
+                out.append(ov)
+    return out
+
+
 @bp.route('/campus-rooms', methods=['GET'])
 def get_campus_rooms():
-    limit = request.args.get('limit', default=36, type=int)
-    rooms = load_campus_rooms(limit=limit)
+    limit = request.args.get('limit', default=None, type=int)
+    rooms = _apply_overrides(load_campus_rooms(limit=limit), include_custom=True)
     return jsonify({'rooms': rooms})
+
+
+@bp.route('/rooms-config', methods=['GET'])
+def get_rooms_config():
+    cfg = _read_persisted_config()
+    campus_rooms = _apply_overrides(load_campus_rooms(limit=None), include_custom=True)
+    return jsonify({
+        'faculties': cfg['faculties'],
+        'room_overrides': cfg['room_overrides'],
+        'campus_rooms': campus_rooms,
+    })
+
+
+@bp.route('/rooms-config', methods=['PUT'])
+def save_rooms_config():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'error': 'Request body must be a JSON object.'}), 400
+    mgr = get_plugin_manager()
+    if mgr is None:
+        return jsonify({'error': 'Plugin manager unavailable.'}), 503
+
+    cfg = _read_persisted_config()
+    faculties = cfg['faculties']
+    if isinstance(body.get('faculties'), list):
+        cleaned = []
+        for f in body['faculties']:
+            code = str(f or '').strip().upper()
+            if code and code not in cleaned:
+                cleaned.append(code)
+        if cleaned:
+            faculties = cleaned
+
+    overrides = dict(cfg['room_overrides'])
+    if isinstance(body.get('rooms'), list):
+        for rm in body['rooms']:
+            if not isinstance(rm, dict):
+                continue
+            rid = str(rm.get('id') or '').strip()
+            if not rid:
+                continue
+            enriched = enrich_room(rm)
+            facs = [str(f).strip().upper() for f in (rm.get('allowed_faculties') or []) if str(f).strip() and str(f).strip().upper() != 'ALL']
+            overrides[rid] = {
+                'id': rid,
+                'building': enriched.get('building') or 'Main Campus',
+                'capacity': enriched['capacity'],
+                'capacity_source': enriched['capacity_source'],
+                'capacity_estimated': enriched['capacity_estimated'],
+                'equipment': list(enriched.get('equipment') or []),
+                'allowed_faculties': facs,
+                'closed': bool(rm.get('closed', False)),
+                'custom': bool(rm.get('custom', False)),
+            }
+
+    mgr.update_settings('exam_scheduler', {
+        'faculties': faculties,
+        'room_overrides': overrides,
+    })
+    return jsonify({
+        'ok': True,
+        'faculties': faculties,
+        'room_overrides': overrides,
+    }), 200
 
 
 @bp.route('/validate', methods=['POST'])

@@ -30,6 +30,10 @@ _CSV_HEADER_ALIASES = {
     'professor': 'professor',
     'profesor': 'professor',
     'cadru_didactic': 'professor',
+    'faculty': 'faculty',
+    'facultate': 'faculty',
+    'department': 'faculty',
+    'departament': 'faculty',
     'students': 'students',
     'studenti': 'students',
     'nr_studenti': 'students',
@@ -206,6 +210,7 @@ def parse_exams_csv(text):
             'id': exam_id,
             'subject': record.get('subject', ''),
             'date': record.get('date', ''),
+            'faculty': record.get('faculty', '').strip().upper(),
             'groups': _split_multi(record.get('groups', '')),
             'professor': record.get('professor', ''),
             'students': students_val if students_val is not None else students_raw,
@@ -344,6 +349,7 @@ def validate_payload(payload):
                 'id': ex_id,
                 'subject': subject,
                 'date': parsed_ex_date.isoformat() if parsed_ex_date else date_raw,
+                'faculty': str(ex.get('faculty') or '').strip().upper(),
                 'groups': groups,
                 'professor': professor,
                 'students': students if isinstance(students, int) else 0,
@@ -383,6 +389,7 @@ def validate_payload(payload):
                     errors.append(_err('room', 'capacity', f'Room {rm_id or idx + 1}: capacity must be a positive integer (or omitted for auto-discovery).', index=idx, item_id=rm_id))
                     continue
 
+            raw_facs = [f.upper() for f in _split_multi(rm.get('allowed_faculties')) if f.upper() != 'ALL']
             enriched = enrich_room({
                 'id': rm_id,
                 'building': building,
@@ -390,6 +397,7 @@ def validate_payload(payload):
                 'capacity_estimated': rm.get('capacity_estimated', False),
                 'capacity_source': rm.get('capacity_source'),
                 'equipment': _split_multi(rm.get('equipment')),
+                'allowed_faculties': raw_facs,
                 'closed': _parse_bool(rm.get('closed'), default=False),
             })
             if raw_cap in (None, ''):
