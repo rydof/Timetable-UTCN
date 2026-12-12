@@ -245,14 +245,21 @@ def test_more_exams_beats_stability():
     assert placed(solve(p)) == {1: ('08:00-11:00', 1), 2: ('08:00-11:00', 2)}
 
 
-def test_stability_beats_favourites_and_favourites_beat_best_fit():
+def test_favourites_beat_stability_and_stability_beats_best_fit():
+    # A favourite ticked after a run moves the exam there on the next run.
     p = problem([exam(1, students=20)], rooms(25, 90, 30), slots=['08:00-11:00'],
                 previous={1: ('08:00-11:00', 3)}, favorites={1: {2}})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 2)}        # favourite, though it was in 3
+    p.favorites = {}
     assert placed(solve(p)) == {1: ('08:00-11:00', 3)}        # stays where it was
     p.previous = {}
-    assert placed(solve(p)) == {1: ('08:00-11:00', 2)}        # favourite, though larger
-    p.favorites = {}
     assert placed(solve(p)) == {1: ('08:00-11:00', 1)}        # best fit
+
+
+def test_an_exam_already_in_a_favourite_room_stays_there():
+    p = problem([exam(1, students=20)], rooms(25, 90, 30), slots=['08:00-11:00', '11:00-14:00'],
+                previous={1: ('11:00-14:00', 3)}, favorites={1: {2, 3}})
+    assert placed(solve(p)) == {1: ('11:00-14:00', 3)}
 
 
 # ── Reasons and invalid pins ─────────────────────────────────────────────
@@ -1334,3 +1341,14 @@ def test_migrates_v2_exam_bookings_unique_constraint_and_guards_shared_reimport_
                 'POO;M. Ionescu;26.01.2027;25;30222;90;P2\n')
     status, data = call(c, 'AC', f'/sessions/{sid}/import', {'files': [{'filename': 'poo.csv', 'content': csv_over}]})
     assert status == 409 and data['needs_confirmation']
+
+
+def test_pins_that_only_clash_together_are_reported_not_crashed_on():
+    # Pairwise fine (each pair finds two rooms), but three exams pinned to one
+    # interval cannot fit two rooms: the run names them instead of failing.
+    p = problem([exam(1, 'A', 'P1', ('1',)), exam(2, 'B', 'P2', ('2',)), exam(3, 'C', 'P3', ('3',)),
+                 exam(4, 'D', 'P4', ('4',))],
+                rooms(40, 40), slots=['08:00-11:00', '11:00-14:00'],
+                pins={1: ('08:00-11:00', None), 2: ('08:00-11:00', None), 3: ('08:00-11:00', None)})
+    res = solve(p)
+    assert res.status == 'pinned_invalid' and {i['exam_id'] for i in res.invalid} == {1, 2, 3}

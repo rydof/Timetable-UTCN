@@ -135,8 +135,9 @@ Room names in reasons are short: "Aula A1 (DAIC)" rather than
 | Room free: no Timetable booking, occupancy verified (fresh import covering the day), no confirmed booking of another faculty; the professor has no exam at another faculty then | `availability.blocked_slots`, `planner.build_problem` |
 | Pins (interval, room or both, including same-slot clashes and shared-room 180-min bounds) and confirmed bookings are kept exactly; an infeasible subset is isolated and stops the run with "Unfix" / "Retract" (confirmed exams cannot be re-pinned, `409`) | `solver.validate_pins`, `__init__.py` |
 
-Objective, strictly in order: most exams scheduled → fewest moves against the
-previous run → most exams in a favourite room → avoid evening (17:00–20:00)
+Objective, strictly in order: most exams scheduled → most exams in a favourite
+room (so a favourite ticked after a run moves the exam there) → fewest moves
+against the previous run → avoid evening (17:00–20:00)
 when a daytime slot fits → fewest 3-hour room blocks opened → fewest wasted
 seats → earlier intervals first (08:00 → 11:00 → 14:00 → 17:00).
 Solved per day with OR-Tools CP-SAT (5 s limit per day).

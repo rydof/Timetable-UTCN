@@ -18,9 +18,12 @@ Hard rules (design §6), and where each is enforced:
      that cannot be kept stops the run                   -> validate_pins()
 Objective, strictly in this order (lexicographic weights):
   1. most exams scheduled
-  2. fewest moves against the previous run
-  3. most exams in a favourite room
-  4. fewest wasted seats (best fit keeps big rooms for big series)
+  2. most exams in a favourite room
+  3. fewest moves against the previous run
+  4. avoid the evening interval when a daytime one fits
+  5. fewest 3-hour room blocks opened
+  6. fewest wasted seats (best fit keeps big rooms for big series)
+  7. earlier intervals first
 """
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from dataclasses import dataclass, field
 
 from ortools.sat.python import cp_model
 
-from .model import parse_slot, slot_minutes, who_label
+from .model import Problem, parse_slot, slot_minutes, who_label
 
 
 @dataclass
@@ -256,14 +259,15 @@ def _solve_day(problem, exams, time_limit, workers):
                     model.AddBoolOr([ind1.Not(), ind2.Not()])
 
     # Lexicographic weights (strict order):
-    # 1. count, 2. keep, 3. fav, 4. -evening, 5. -room_blocks, 6. -waste, 7. -early
+    # 1. count, 2. fav, 3. keep, 4. -evening, 5. -room_blocks, 6. -waste, 7. -early
+    # (a favourite ticked after a run must win over staying where it was)
     max_early = len(exams) * max(len(problem.slots) - 1, 1)
     w_waste = max_early + 1
     w_block = max_waste * w_waste + max_early + 1
     w_eve = len(room_blocks) * w_block + w_block
-    w_fav = len(evening) * w_eve + w_eve
-    w_keep = len(fav) * w_fav + w_fav
-    w_count = len(keep) * w_keep + w_keep
+    w_keep = len(evening) * w_eve + w_eve
+    w_fav = len(keep) * w_keep + w_keep
+    w_count = len(fav) * w_fav + w_fav
     model.Maximize(
         w_count * sum(count)
         + w_keep * sum(keep)
