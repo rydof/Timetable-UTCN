@@ -8,9 +8,20 @@ export default class PluginBoundary extends React.Component {
     return { failed: true }
   }
 
+  componentDidCatch(error, info) {
+    console.error('Plugin error:', error, info)
+  }
+
   render() {
     if (this.state.failed)
-      return <p role="alert">This section could not be displayed.</p>
+      return (
+        <div className="ep-card" role="alert">
+          <p>This section could not be displayed.</p>
+          <button type="button" className="btn" onClick={() => this.setState({ failed: false })}>
+            Try again
+          </button>
+        </div>
+      )
     return this.props.children
   }
 }

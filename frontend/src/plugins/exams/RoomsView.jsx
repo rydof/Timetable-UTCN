@@ -19,10 +19,15 @@ export default function RoomsView({ call, faculty }) {
   const [message, setMessage] = useState(null)
 
   useEffect(() => {
+    let current = true
     call('/rooms').then((res) => {
+      if (!current) return
       if (res.ok) setRooms(res.data.rooms)
       else if (res.status !== 401) setLoadError(res.data?.error || 'The rooms could not be loaded.')
     })
+    return () => {
+      current = false
+    }
   }, [call])
 
   const all = rooms || []
@@ -59,9 +64,12 @@ export default function RoomsView({ call, faculty }) {
   async function saveCapacity(room, input) {
     const text = input.value
     const value = text.trim() === '' ? null : Number(text)
-    if (value === room.capacity) return
-    if (value !== null && (!Number.isInteger(value) || value <= 0)) {
-      setSaving((s) => ({ ...s, [room.id]: 'Use a whole number' }))
+    if (value === room.capacity) {
+      setSaving((s) => (s[room.id] ? { ...s, [room.id]: '' } : s))
+      return
+    }
+    if (value !== null && (!Number.isInteger(value) || value <= 0 || value > 2000)) {
+      setSaving((s) => ({ ...s, [room.id]: value > 2000 ? 'Max 2000 seats' : 'Use a whole number' }))
       return
     }
     const others = bookedText(room)
@@ -124,6 +132,21 @@ export default function RoomsView({ call, faculty }) {
     return true
   }
 
+  async function addBatch(list) {
+    const res = await call('/rooms/faculty', { room_ids: list.map((r) => r.id), on: true })
+    if (res.ok) {
+      setRooms(res.data.rooms)
+      return true
+    }
+    if (res.status === 404) {
+      for (const room of list) {
+        if (!(await setMine(room, true))) return false
+      }
+      return true
+    }
+    setMessage({ error: true, text: res.data?.error || 'The rooms could not be added.' })
+    return false
+  }
   async function remove(room) {
     if (await setMine(room, false))
       setMessage({ text: `${room.label || room.name} removed from the rooms of ${faculty}.`, undo: room })
@@ -213,6 +236,7 @@ export default function RoomsView({ call, faculty }) {
             buildings={buildings}
             saving={saving}
             add={(room) => setMine(room, true)}
+            addBatch={addBatch}
             sync={sync}
           />
         )}
@@ -296,6 +320,7 @@ export default function RoomsView({ call, faculty }) {
                         <td>{room.building || '—'}</td>
                         <td>
                           <input
+                            key={`${room.id}-${room.capacity ?? ''}`}
                             className="ep-capacity"
                             type="number"
                             min="1"
@@ -333,7 +358,13 @@ export default function RoomsView({ call, faculty }) {
                             Remove
                           </button>
                         </td>
-                        <td className="ep-save" aria-live="polite">
+                        <td
+                          className={
+                            'ep-save' +
+                            (saving[room.id] && !['saving', 'saved'].includes(saving[room.id]) ? ' error' : '')
+                          }
+                          aria-live="polite"
+                        >
                           {saving[room.id] === 'saving'
                             ? 'Saving…'
                             : saving[room.id] === 'saved'
@@ -357,7 +388,7 @@ export default function RoomsView({ call, faculty }) {
 }
 
 // Every room of the university that the faculty does not use yet.
-function AddRooms({ rooms, faculty, buildings, saving, add, sync }) {
+function AddRooms({ rooms, faculty, buildings, saving, add, addBatch, sync }) {
   const [query, setQuery] = useState('')
   const [building, setBuilding] = useState('')
   const [bulk, setBulk] = useState(false)
@@ -377,9 +408,7 @@ function AddRooms({ rooms, faculty, buildings, saving, add, sync }) {
     })
     if (!ok) return
     setBulk(true)
-    for (const room of candidates) {
-      if (!(await add(room))) break
-    }
+    await addBatch(candidates)
     setBulk(false)
   }
 

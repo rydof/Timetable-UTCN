@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { ask } from './ConfirmDialog'
+import { useModal } from './useModal'
 
 // The university's faculties: opened from "Manage faculties" next to the
 // Faculty menu, because that is where a secretary looks for them.
@@ -9,33 +10,9 @@ export default function FacultiesDialog({ call, faculties, faculty, setConfig, o
   const [busy, setBusy] = useState(false)
   const box = useRef(null)
   const codeInput = useRef(null)
-  const close = useRef(onClose)
-  close.current = onClose
+  const pressedOutside = useRef(false)
 
-  // Esc closes; the focus starts in the form and goes back to the opener.
-  useEffect(() => {
-    const opener = document.activeElement
-    codeInput.current?.focus()
-    const onKey = (e) => {
-      if (e.key === 'Escape') close.current()
-      if (e.key !== 'Tab' || !box.current) return
-      const items = [...box.current.querySelectorAll('button:not(:disabled), input')]
-      if (!items.length) return
-      const [first, last] = [items[0], items[items.length - 1]]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      opener?.focus?.()
-    }
-  }, [])
+  useModal(box, onClose, { initialFocusRef: codeInput })
 
   async function remove(f) {
     const ok = await ask({
@@ -68,7 +45,16 @@ export default function FacultiesDialog({ call, faculties, faculty, setConfig, o
   }
 
   return (
-    <div className="ep-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="ep-overlay"
+      onMouseDown={(e) => {
+        pressedOutside.current = e.target === e.currentTarget
+      }}
+      onMouseUp={(e) => {
+        if (pressedOutside.current && e.target === e.currentTarget) onClose()
+        pressedOutside.current = false
+      }}
+    >
       <div ref={box} className="ep-dialog" role="dialog" aria-modal="true" aria-labelledby="ep-faculties-title">
         <div className="ep-dialog-head">
           <h3 id="ep-faculties-title">Faculties</h3>

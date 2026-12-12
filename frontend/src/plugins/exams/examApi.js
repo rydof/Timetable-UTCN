@@ -2,6 +2,7 @@
 // views can react to 401 (sign in), 409 (confirm / unpin) and 503.
 const BASE = '/api/plugins/exam_scheduler'
 let csrfToken = null
+let inFlight = null
 let faculty = ''
 
 // TODO(outlook-login): the faculty will come from the signed-in account.
@@ -11,13 +12,19 @@ export function setFaculty(code) {
 
 async function token() {
   if (csrfToken) return csrfToken
-  const res = await fetch(BASE + '/session')
-  if (!res.ok) return null
-  csrfToken = (await res.json()).csrf_token
+  if (!inFlight) {
+    inFlight = fetch(BASE + '/session')
+      .then(async (res) => (res.ok ? (await res.json()).csrf_token : null))
+      .catch(() => null)
+      .finally(() => {
+        inFlight = null
+      })
+  }
+  csrfToken = await inFlight
   return csrfToken
 }
 
-export async function api(path, body) {
+async function send(path, body) {
   const options = { method: body === undefined ? 'GET' : 'POST', headers: {} }
   if (faculty) options.headers['X-Faculty'] = faculty
   if (body !== undefined) {
@@ -36,8 +43,16 @@ export async function api(path, body) {
   try {
     data = await res.json()
   } catch (e) {}
-  if (res.status === 400 && /csrf/i.test(data?.error || '')) csrfToken = null
   return { status: res.status, ok: res.ok, data }
+}
+
+export async function api(path, body) {
+  let result = await send(path, body)
+  if (body !== undefined && result.status === 400 && /csrf/i.test(result.data?.error || '')) {
+    csrfToken = null
+    result = await send(path, body)
+  }
+  return result
 }
 
 // Links (downloads) cannot send headers, so the faculty goes in the query.
@@ -48,4 +63,5 @@ export function href(path) {
 
 export function resetToken() {
   csrfToken = null
+  inFlight = null
 }

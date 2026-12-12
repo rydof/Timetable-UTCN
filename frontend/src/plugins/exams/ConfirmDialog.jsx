@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useRef } from 'react'
 import { createRoot } from 'react-dom/client'
+import { useModal } from './useModal'
 
 // The planner's own confirmation dialog, in place of the browser's popup.
 //
@@ -18,35 +19,25 @@ function ConfirmDialog({ title, body, items, confirm, cancel, tone, done }) {
   const box = useRef(null)
   const safe = useRef(null)
   const go = useRef(null)
+  const pressedOutside = useRef(false)
   const paragraphs = [].concat(body || [])
 
-  useEffect(() => {
-    const opener = document.activeElement
-    // A destructive action starts on Cancel, so Enter never deletes by accident.
-    ;(tone === 'danger' ? safe : go).current?.focus()
-    // Capture phase: a dialog underneath (Faculties) must not see these keys.
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        done(false)
-      } else if (e.key === 'Tab') {
-        e.preventDefault()
-        e.stopPropagation()
-        const buttons = [...box.current.querySelectorAll('button')]
-        const i = buttons.indexOf(document.activeElement)
-        buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus()
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('keydown', onKey, true)
-      opener?.focus?.()
-    }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useModal(box, () => done(false), {
+    initialFocusRef: tone === 'danger' ? safe : go,
+    capture: true
+  })
 
   return (
-    <div className="ep-overlay ep-confirm-overlay" onMouseDown={(e) => e.target === e.currentTarget && done(false)}>
+    <div
+      className="ep-overlay ep-confirm-overlay"
+      onMouseDown={(e) => {
+        pressedOutside.current = e.target === e.currentTarget
+      }}
+      onMouseUp={(e) => {
+        if (pressedOutside.current && e.target === e.currentTarget) done(false)
+        pressedOutside.current = false
+      }}
+    >
       <div
         ref={box}
         className={`ep-dialog ep-confirm ${tone}`}

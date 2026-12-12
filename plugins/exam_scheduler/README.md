@@ -13,8 +13,13 @@ exams screen; `only` is a faculty code, the dates are inclusive, `spec` is a
 specialization and `year` a year (`-` = none given), `series` and `spec` ignore case and
 accents, `q` needs every word somewhere in the exam; all are optional.
 `POST /rooms/<id>/faculty {on}` adds a room to (or takes it out of) the
-current faculty's list, one link only. The booking intervals are fixed
-(08–11, 11–14, 14–17, 17–20).
+current faculty's list, one link only; `POST /rooms/faculty {room_ids, on}`
+links multiple rooms in one batch (used by *Add all*). The booking intervals
+are fixed (08–11, 11–14, 14–17, 17–20), with automatic sequential sub-intervals
+(`sub_slot`, e.g. `08:00–09:30` and `09:30–11:00`) when the same professor packs
+multiple short exams into one 3-hour room block. Session ranges support up to
+62 days (`MAX_SESSION_DAYS`), and file uploads enforce a `100` files / `2 MB`
+cap (`413`).
 
 **Sessions are shared.** A session of the university ("Sesiunea de iarnă
 2027": a name and its days, table `exam_periods`) is the same for every
@@ -38,7 +43,9 @@ there is Microsoft 365 login).
 ## Screens
 
 Tabs: **Exams**, **Plan**, **All exams**, **Rooms** (the last tab used is
-remembered). Until a faculty is chosen only *Choose your faculty* (one button
+remembered, and opening **Exams** syncs `/?tab=exams` in the URL). The plugin
+bundle is lazy-loaded (`plugin.jsx`) inside `PluginBoundary` (with *Try again*
+recovery). Until a faculty is chosen only *Choose your faculty* (one button
 per faculty, and *Add it* for a faculty not listed yet) and *All exams* are
 shown. Every session screen starts with three
 steps — *Upload the files → Run the planner → Confirm the rooms* — each with
@@ -66,11 +73,12 @@ sessions.
    from the Faculty menu and available before a faculty is chosen: the list
    with *Rename* (for every faculty) and *Delete* (only while no faculty has
    exams in it), and *New session*, created once for everyone from a calendar
-   range (click the first day, then the last, or the first day and *1/2/3
+   range up to 62 days (click the first day, then the last, or the first day and *1/2/3
    weeks*, counted from it) and a name (suggested from the days, e.g.
    "Sesiunea de iarnă 2027"). *Rename* on an open session's title works too.
    Then the files: drag and drop (or
-   choose) one file per series; errors per file and row, before anything is
+   choose) one file per series (UTF-8 with or without BOM, with automatic
+   Windows-1250 fallback for Romanian diacritics); errors per file and row, before anything is
    saved; the files already imported are listed with their exam counts. Exam
    table grouped by day, with search (accents and case ignored) and filters
    *Need attention* (not scheduled / not planned yet), *Fixed by me*,
@@ -78,7 +86,8 @@ sessions.
    ★ favourite rooms per subject + professor, kept for later sessions. Any
    room of the faculty can be a favourite, even a blocked or too small one:
    the planner uses a favourite only while it can hold the exam. Each row
-   shows its status (Confirmed / Draft, not reserved / Not scheduled with the
+   shows its interval (or exact `sub_slot` when shared) and status (Confirmed /
+   Draft, not reserved / Not scheduled with the
    reason / Not planned yet). A session can be deleted (its confirmed rooms
    are released).
 3. **Plan**: Run, Confirm (reserve the rooms), Retract, Export CSV.
@@ -86,18 +95,24 @@ sessions.
    where it is on the next runs, only in your plan; *Confirm* books the room in
    the shared register, so no other faculty can take it, until *Retract*. The
    CSV export names rooms without the campus and building prefix ("Sala 40";
-   the building has its own column). Summary (placed, confirmed, moved, in a
+   the building has its own column) and outputs exact `sub_slot` intervals when
+   shared. Summary (placed, confirmed, moved, in a
    favourite room, last run), a warning when exams were imported after the
    last run, "Not scheduled" with the concrete reason and *Show in the list*
-   (jumps to the exam's row) or *Open Rooms* (for room problems), day
-   shortcuts, a legend, day grids (intervals × rooms), "moved" marks against
-   the previous run, "Fix here" on any planned exam.
+   (jumps to the exam's row) or *Open Rooms* (for room problems, including
+   `room_blocked`), day
+   shortcuts, a legend, day grids (intervals × rooms, stacking shared-slot
+   `ExamCard`s chronologically with `sub_slot` badges), "moved" marks against
+   the previous run, "Fix here" on any planned exam, and *Unfix* on partially
+   pinned cards.
 4. **All exams** (read only, no faculty needed): every faculty's exams grouped
    by **faculty**, then **series** (natural order: CTI2 before CTI10; exams
-   without a series last), then by day, interval and subject. Filters: period
+   without a series last), then by day, interval (`sub_slot`-ordered when shared)
+   and subject. Filters: period
    (from today on, all dates, or one of the university's sessions, which
    shows every faculty's exams in it; with a session open, the screen starts
    on it), faculty, specialization, year, series (listed under their faculty;
+   switching faculty resets any mismatched series filter;
    each menu offers only what the menus before it leave), search (subject,
    professor, series, group, specialization, room) and status chips with
    counts. Drafts of other faculties read "Draft, not
@@ -112,22 +127,28 @@ Room names in reasons are short: "Aula A1 (DAIC)" rather than
 
 | Rule | Code |
 |---|---|
-| One exam per room and interval; one per group and interval. An exam with no `grupe` is sat by the whole series, so it clashes with every exam of that series, halves included; the halves of a split series do not clash with each other | `solver._solve_day`, `planner.exam_units` |
-| A professor gives one *subject* per interval (rows with the same subject and professor may run in parallel rooms: a series split by groups) | `solver._solve_day` |
+| Different professors never share a room and interval; the **same professor** may pack multiple short exams (same or different subjects, disjoint groups) sequentially in one room and 3-hour interval whenever $\sum \text{durata} \le 180\text{ min}$ (receiving `HH:MM–HH:MM` sub-intervals). At most one exam per group and interval (empty `grupe` = whole series, clashing with every exam of that series; split halves do not clash) | `solver._solve_day`, `planner.exam_units`, `model.sub_slots_for` |
+| Across *different* rooms in the same interval, a professor may only run parallel exams of the same *subject* (a series split by groups) | `solver._solve_day` |
 | Room capacity ≥ students × (spacing + 1); spacing = empty seats between students (0, 1 or 2) | `solver.room_problems` |
 | Duration ≤ 180 min and fits the interval | `importer.parse_file`, `solver.room_problems` |
 | Room in the faculty's list, with a capacity | `planner.build_problem`, `solver.room_problems` |
 | Room free: no Timetable booking, occupancy verified (fresh import covering the day), no confirmed booking of another faculty; the professor has no exam at another faculty then | `availability.blocked_slots`, `planner.build_problem` |
-| Pins (interval, room or both) and confirmed bookings are kept exactly; one that cannot be kept stops the run with "Unfix" / "Retract" | `solver.validate_pins` |
+| Pins (interval, room or both, including same-slot clashes and shared-room 180-min bounds) and confirmed bookings are kept exactly; an infeasible subset is isolated and stops the run with "Unfix" / "Retract" (confirmed exams cannot be re-pinned, `409`) | `solver.validate_pins`, `__init__.py` |
 
 Objective, strictly in order: most exams scheduled → fewest moves against the
-previous run → most exams in a favourite room → fewest wasted seats.
+previous run → most exams in a favourite room → avoid evening (17:00–20:00)
+when a daytime slot fits → fewest 3-hour room blocks opened → fewest wasted
+seats → earlier intervals first (08:00 → 11:00 → 14:00 → 17:00).
 Solved per day with OR-Tools CP-SAT (5 s limit per day).
 
-**Confirmed = locked.** After Confirm, an exam stays in its interval and room on
-every run until its booking is retracted. Confirm runs in one transaction; the
-unique index on (room, date, interval) guarantees that if two faculties confirm
-the same room at once, only one succeeds and the other is told who took it.
+**Confirmed = locked (`SCHEMA_VERSION = '3'`).** After Confirm, an exam stays in
+its interval and room on every run until its booking is retracted. Confirm runs
+in one `BEGIN IMMEDIATE` transaction after re-verifying live Timetable
+occupancy (fail-closed `503` if occupancy cannot be verified), blocks any room
+taken by another faculty or different professor, blocks cross-faculty professor
+double-booking in the same interval, and permits same-session, same-professor
+sequential sharing up to 180 minutes (indexed by `(room_id, date, slot)` and
+`(professor_norm, date, slot)`).
 
 ## Exam file (CSV `;` or `,`, UTF-8 with or without BOM; or JSON list)
 
@@ -166,14 +187,18 @@ in the file?" guide on the Exams screen all show this layout.
 | `spatiere` | no | empty seats between students: 0 (side by side, default), 1 or 2. Seats needed = students × (spatiere + 1) |
 | `cod` | no | stable id; without it the key is subject + professor + groups (or series, for a whole-series exam); changing them then makes it a new exam |
 
-English headers are accepted too. A file with any error is not imported. The
-same code (or subject + professor + groups/series) in two files is an error.
-**Re-import** a corrected file: exams with the same key keep their pins; new
-ones are added; missing ones are removed (if pinned or confirmed, the secretary
-confirms first, and their bookings are released).
-An exam whose **day** changes in the new file loses its place in the plan;
-if its room was confirmed, the secretary confirms first and the booking of
-the old day is released (run again, then confirm, to book the new day).
+English headers are accepted too. The importer detects `;` vs `,` from the
+header row, rejects rows with extra unquoted columns, and decodes UTF-8
+(with or without BOM) with a Windows-1250 fallback. A file with any error is not
+imported. The same code (or subject + professor + groups/series) in two files
+is an error. **Re-import** a corrected file: exams with the same key keep their
+pins; new ones are added; missing ones are removed (if pinned or confirmed,
+the secretary confirms first, and their bookings are released) and pruned from
+`last_run`. Surviving bookings sync subject/professor changes; if an updated
+exam's **day** changes, or it outgrows its confirmed room's capacity, overflows
+a shared 180-minute slot, or switches to an already-booked professor, the
+secretary confirms first and the invalidated booking is released (run again,
+then confirm, to book the new slot).
 
 ## Run the demo (any OS)
 
@@ -201,9 +226,14 @@ tables and the shared register · `availability.py` Timetable occupancy ·
 `__init__.py` routes (`current_faculty()` is the single place that decides the
 faculty; Outlook login will replace the selector, design §14) · `samples.py`,
 `demo_files/` (example files, one per series), `demo.py` demo. Frontend (`frontend/src/plugins/exams/`):
-`ExamsApp` tabs and faculty, `SessionBar` steps, `SessionView`, `ResultView`
-(Plan), `OverviewView` (All exams), `RoomsView`, `examLib` pure helpers. Tests: `tests/test_exam_scheduler.py`,
-`tests/test_plugins.py`, `frontend/src/__tests__/plugins.test.jsx`.
+`ExamsApp` tabs and faculty, `plugin.jsx` lazy loader, `examApi.js` (CSRF
+deduplication & 1× retry), `useModal.js` (`inert` background, focus restore,
+press+release backdrop dismiss), `PeriodPicker.jsx`, `FavoritesPicker.jsx`,
+`FacultiesDialog.jsx`, `SessionsDialog.jsx`, `SessionBar` steps, `SessionView`,
+`ResultView` (Plan), `OverviewView` (All exams), `RoomsView`, `examLib` pure
+helpers. Tests: `tests/test_exam_scheduler.py`, `tests/test_plugins.py`,
+`frontend/src/__tests__/plugins.test.jsx`,
+`frontend/src/__tests__/period-picker.test.jsx`.
 
 ## Questions and files
 

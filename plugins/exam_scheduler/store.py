@@ -10,7 +10,9 @@ import re
 import sqlite3
 from datetime import date, datetime, timezone
 
-from .model import DEFAULT_SLOTS, norm, room_display
+from .model import DEFAULT_SLOTS, norm, room_display, slot_minutes, sub_slots_for
+
+SCHEMA_VERSION = '3'
 
 DEFAULT_FACULTIES = (
     ('AC', 'Automation and Computer Science'),
@@ -53,20 +55,48 @@ SCHEMA = (
         room_id INTEGER NOT NULL, PRIMARY KEY (faculty_code, subject_norm, professor_norm, room_id))""",
     """CREATE TABLE IF NOT EXISTS exam_assignments (
         exam_id INTEGER PRIMARY KEY, date TEXT NOT NULL, slot TEXT NOT NULL, room_id INTEGER NOT NULL)""",
-    # The shared register. The unique indexes are the guarantee that two
-    # faculties (or two confirmations racing) never get the same room+interval.
+    # The shared register. confirm() runs in BEGIN IMMEDIATE and enforces that
+    # different faculties/professors never share (room_id, date, slot), while
+    # the same professor may pack short exams sequentially up to 180 min.
     """CREATE TABLE IF NOT EXISTS exam_bookings (
         id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL,
         faculty_code TEXT NOT NULL, exam_id INTEGER NOT NULL UNIQUE, professor_norm TEXT NOT NULL,
         subject TEXT NOT NULL, confirmed_at TEXT NOT NULL,
-        confirmed_by TEXT,  -- empty until Outlook login (design §14)
-        UNIQUE (room_id, date, slot))""",
+        confirmed_by TEXT  -- empty until Outlook login (design §14)
+        )""",
     'CREATE INDEX IF NOT EXISTS idx_exam_exams_session ON exam_exams(session_id)',
     'CREATE INDEX IF NOT EXISTS idx_exam_bookings_date ON exam_bookings(date)',
+    'CREATE INDEX IF NOT EXISTS idx_exam_bookings_prof ON exam_bookings(professor_norm, date, slot)',
+    'CREATE INDEX IF NOT EXISTS idx_exam_bookings_room_slot ON exam_bookings(room_id, date, slot)',
 )
 
 
+def _migrate_shared_bookings(conn):
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exam_bookings'").fetchone()
+    if row and 'UNIQUE (room_id, date, slot)' in (row['sql'] or ''):
+        conn.execute('ALTER TABLE exam_bookings RENAME TO _exam_bookings_v2')
+        conn.execute("""CREATE TABLE exam_bookings (
+            id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL,
+            faculty_code TEXT NOT NULL, exam_id INTEGER NOT NULL UNIQUE, professor_norm TEXT NOT NULL,
+            subject TEXT NOT NULL, confirmed_at TEXT NOT NULL, confirmed_by TEXT)""")
+        conn.execute("""INSERT INTO exam_bookings (id, room_id, date, slot, faculty_code, exam_id,
+                        professor_norm, subject, confirmed_at, confirmed_by)
+                        SELECT id, room_id, date, slot, faculty_code, exam_id,
+                        professor_norm, subject, confirmed_at, confirmed_by FROM _exam_bookings_v2""")
+        conn.execute('DROP TABLE _exam_bookings_v2')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_exam_bookings_date ON exam_bookings(date)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_exam_bookings_prof ON exam_bookings(professor_norm, date, slot)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_exam_bookings_room_slot ON exam_bookings(room_id, date, slot)')
+
+
 def ensure_schema(conn):
+    conn.execute('PRAGMA foreign_keys = ON')
+    try:
+        row = conn.execute("SELECT value FROM exam_settings WHERE key = 'schema_version'").fetchone()
+        if row and row[0] == SCHEMA_VERSION:
+            return
+    except sqlite3.OperationalError:
+        pass
     for statement in SCHEMA:
         conn.execute(statement)
     # Columns added after the first release, for databases made before them.
@@ -77,10 +107,12 @@ def ensure_schema(conn):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {ddl}')
     _link_sessions_to_periods(conn)
+    _migrate_shared_bookings(conn)
     conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_sessions_period '
                  'ON exam_sessions(period_id, faculty_code)')
     if not conn.execute('SELECT 1 FROM exam_faculties LIMIT 1').fetchone():
         conn.executemany('INSERT INTO exam_faculties (code, name) VALUES (?, ?)', DEFAULT_FACULTIES)
+    conn.execute("INSERT OR REPLACE INTO exam_settings (key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
 
 
 def _link_sessions_to_periods(conn):
@@ -222,6 +254,40 @@ def set_room_faculty(conn, room_id, faculty, on):
     for exam_id, _ in room_pins(conn, faculty, room_id):
         conn.execute('UPDATE exam_pins SET room_id = NULL WHERE exam_id = ?', (exam_id,))
         conn.execute('DELETE FROM exam_pins WHERE exam_id = ? AND slot IS NULL', (exam_id,))
+    for (sid,) in conn.execute('SELECT id FROM exam_sessions WHERE faculty_code = ?', (faculty,)).fetchall():
+        _sync_last_run(conn, sid)
+
+
+def set_rooms_faculty(conn, room_ids, faculty, on=True):
+    """Add or remove multiple rooms for ``faculty`` in one transaction."""
+    if on:
+        conn.executemany('INSERT OR IGNORE INTO exam_faculty_rooms (faculty_code, room_id) VALUES (?, ?)',
+                         [(faculty, rid) for rid in room_ids])
+    else:
+        for rid in room_ids:
+            set_room_faculty(conn, rid, faculty, False)
+
+
+def _sync_last_run(conn, session_id):
+    """Prune deleted exams (and dropped assignment changes) from last_run."""
+    row = conn.execute('SELECT last_run FROM exam_sessions WHERE id = ?', (session_id,)).fetchone()
+    if not row or not row['last_run']:
+        return
+    run = json.loads(row['last_run'])
+    live_ids = {r['id'] for r in conn.execute('SELECT id FROM exam_exams WHERE session_id = ?', (session_id,))}
+    changed = False
+    if isinstance(run.get('unscheduled'), list):
+        kept = [u for u in run['unscheduled'] if u.get('exam_id') in live_ids]
+        if len(kept) != len(run['unscheduled']):
+            run['unscheduled'] = kept
+            changed = True
+    if isinstance(run.get('changes'), dict):
+        kept_changes = {k: v for k, v in run['changes'].items() if int(k) in live_ids}
+        if len(kept_changes) != len(run['changes']):
+            run['changes'] = kept_changes
+            changed = True
+    if changed:
+        conn.execute('UPDATE exam_sessions SET last_run = ? WHERE id = ?', (json.dumps(run), session_id))
 
 
 def update_room(conn, room_id, capacity=..., faculty_codes=None, blocked=None):
@@ -388,18 +454,82 @@ def import_plan(conn, session_id, rows_by_file):
     """
     current = {e['key']: e for e in exams(conn, session_id)}
     incoming = {row['key'] for rows in rows_by_file.values() for row in rows}
+    bookings = {r['exam_id']: dict(r) for r in conn.execute(
+        """SELECT b.exam_id, b.slot, b.room_id, r.capacity, r.name AS room_name, r.building AS room_building
+           FROM exam_bookings b JOIN exam_rooms r ON r.id = b.room_id
+           JOIN exam_exams e ON e.id = b.exam_id WHERE e.session_id = ?""", (session_id,))}
+    drafts = {r['exam_id']: dict(r) for r in conn.execute(
+        """SELECT a.exam_id, a.slot, a.room_id, r.capacity
+           FROM exam_assignments a JOIN exam_rooms r ON r.id = a.room_id
+           JOIN exam_exams e ON e.id = a.exam_id WHERE e.session_id = ?""", (session_id,))}
     moved = []
+    stale_drafts = []
     for rows in rows_by_file.values():
         for row in rows:
             exam = current.get(row['key'])
-            if exam and exam['date'] != row['date']:
+            if not exam:
+                continue
+            bk = bookings.get(exam['id'])
+            dr = drafts.get(exam['id'])
+            new_seats = row['students'] * (row['spacing'] + 1)
+            if exam['date'] != row['date']:
                 moved.append({
                     'id': exam['id'], 'subject': exam['subject'], 'professor': exam['professor'],
                     'source_file': exam['source_file'], 'date_changed': True,
                     'from': exam['date'], 'to': row['date'], 'pinned': False,
-                    'confirmed': bool(conn.execute('SELECT 1 FROM exam_bookings WHERE exam_id = ?',
-                                                   (exam['id'],)).fetchone()),
+                    'confirmed': bool(bk),
                 })
+                continue
+            if bk:
+                cap = bk['capacity']
+                fits_slot = slot_minutes(bk['slot']) >= row['duration']
+                if cap is None or cap < new_seats or not fits_slot:
+                    moved.append({
+                        'id': exam['id'], 'subject': exam['subject'], 'professor': exam['professor'],
+                        'source_file': exam['source_file'], 'outgrown': True,
+                        'seats': new_seats, 'capacity': cap, 'pinned': False, 'confirmed': True,
+                    })
+                    continue
+                if norm(exam['professor']) != norm(row['professor']):
+                    clash = conn.execute(
+                        """SELECT b.faculty_code, b.subject, e.session_id FROM exam_bookings b
+                           LEFT JOIN exam_exams e ON e.id = b.exam_id
+                           WHERE b.professor_norm = ? AND b.date = ? AND b.slot = ? AND b.exam_id != ?""",
+                        (norm(row['professor']), exam['date'], bk['slot'], exam['id'])).fetchone()
+                    if clash and (clash['session_id'] != session_id or norm(clash['subject']) != norm(row['subject'])):
+                        moved.append({
+                            'id': exam['id'], 'subject': exam['subject'], 'professor': row['professor'],
+                            'source_file': exam['source_file'], 'professor_conflict': True,
+                            'pinned': False, 'confirmed': True,
+                        })
+                        continue
+            elif dr:
+                cap = dr['capacity']
+                if cap is None or cap < new_seats or slot_minutes(dr['slot']) < row['duration']:
+                    stale_drafts.append(exam['id'])
+    incoming_by_key = {row['key']: row for rows in rows_by_file.values() for row in rows}
+    bk_groups = {}
+    for exam_id, bk in bookings.items():
+        ex = next((e for e in current.values() if e['id'] == exam_id), None)
+        if not ex:
+            continue
+        inc = incoming_by_key.get(ex['key'])
+        dur = inc['duration'] if inc else ex['duration']
+        d = inc['date'] if inc else ex['date']
+        bk_groups.setdefault((d, bk['slot'], bk['room_id']), []).append((exam_id, dur))
+    moved_ids = {m['id'] for m in moved}
+    for (_d, sl, _rid), items in bk_groups.items():
+        if len(items) > 1 and sum(dur for _, dur in items) > slot_minutes(sl):
+            for exam_id, _ in items:
+                if exam_id not in moved_ids:
+                    ex = next(e for e in current.values() if e['id'] == exam_id)
+                    moved.append({
+                        'id': exam_id, 'subject': ex['subject'], 'professor': ex['professor'],
+                        'source_file': ex['source_file'], 'outgrown': True,
+                        'seats': ex['students'] * (ex['spacing'] + 1), 'capacity': bookings[exam_id]['capacity'],
+                        'pinned': False, 'confirmed': True,
+                    })
+                    moved_ids.add(exam_id)
     removed = []
     for key, exam in current.items():
         if exam['source_file'] in rows_by_file and key not in incoming:
@@ -407,10 +537,11 @@ def import_plan(conn, session_id, rows_by_file):
                 'id': exam['id'], 'subject': exam['subject'], 'professor': exam['professor'],
                 'source_file': exam['source_file'],
                 'pinned': bool(conn.execute('SELECT 1 FROM exam_pins WHERE exam_id = ?', (exam['id'],)).fetchone()),
-                'confirmed': bool(conn.execute('SELECT 1 FROM exam_bookings WHERE exam_id = ?', (exam['id'],)).fetchone()),
+                'confirmed': exam['id'] in bookings,
             })
     added = sum(1 for k in incoming if k not in current)
-    return {'added': added, 'updated': len(incoming) - added, 'removed': removed, 'moved': moved}
+    return {'added': added, 'updated': len(incoming) - added, 'removed': removed, 'moved': moved,
+            'stale_drafts': stale_drafts}
 
 
 def apply_import(conn, session_id, rows_by_file):
@@ -418,9 +549,12 @@ def apply_import(conn, session_id, rows_by_file):
     plan = import_plan(conn, session_id, rows_by_file)
     for item in plan['removed']:
         delete_exam(conn, item['id'])
-    for item in plan['moved']:          # another day: the old place and booking are void
+    for item in plan['moved']:          # another day or outgrown/clashing: old place and booking are void
         for table in ('exam_assignments', 'exam_bookings'):
             conn.execute(f'DELETE FROM {table} WHERE exam_id = ?', (item['id'],))
+    for exam_id in plan.get('stale_drafts', ()):
+        conn.execute('DELETE FROM exam_assignments WHERE exam_id = ?', (exam_id,))
+    moved_ids = {m['id'] for m in plan['moved']}
     for rows in rows_by_file.values():
         for row in rows:
             values = (row['code'], row['subject'], row['professor'], row.get('series'), json.dumps(row['groups']),
@@ -432,11 +566,15 @@ def apply_import(conn, session_id, rows_by_file):
                 conn.execute("""UPDATE exam_exams SET code = ?, subject = ?, professor = ?, series = ?, groups_json = ?,
                                 students = ?, duration = ?, spacing = ?, date = ?, specialization = ?,
                                 year = ?, source_file = ? WHERE id = ?""", values + (existing['id'],))
+                if existing['id'] not in moved_ids:
+                    conn.execute('UPDATE exam_bookings SET professor_norm = ?, subject = ? WHERE exam_id = ?',
+                                 (norm(row['professor']), row['subject'], existing['id']))
             else:
                 conn.execute("""INSERT INTO exam_exams (code, subject, professor, series, groups_json, students,
                                 duration, spacing, date, specialization, year, source_file, session_id, key)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                              values + (session_id, row['key']))
+    _sync_last_run(conn, session_id)
     return plan
 
 
@@ -580,8 +718,14 @@ def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None):
             'room_name': room.get('name'), 'building': room.get('building'),
             'reason': reasons.get(row['id']) if status == 'unscheduled' else None,
         })
+    sub_map = sub_slots_for([
+        (e['id'], e['date'], e['slot'], e['room_id'], e['duration'])
+        for e in result if e['slot'] and e['room_id']
+    ])
+    for e in result:
+        e['sub_slot'] = sub_map.get(e['id'])
     result.sort(key=lambda e: (e['faculty_code'], _series_sort_key(e['series']), e['date'],
-                               e['slot'] or '~', norm(e['subject'])))
+                               e['sub_slot'] or e['slot'] or '~', norm(e['subject'])))
     return result
 
 
@@ -623,17 +767,17 @@ def bookings_in(conn, date_from, date_to):
     return [dict(r) for r in rows]
 
 
-def confirm(conn, session, by=None):
+def confirm(conn, session, by=None, blocked=None):
     """Book every planned, not yet booked exam of the session.
 
-    Runs in one IMMEDIATE transaction; a row rejected by the unique index was
-    taken by someone else and is reported, the rest are booked.
+    Runs in one IMMEDIATE transaction; a row rejected by the unique index,
+    Timetable occupancy, or professor conflict is reported, the rest are booked.
     """
     if conn.in_transaction:
         conn.commit()
     conn.execute('BEGIN IMMEDIATE')
     booked, conflicts = 0, []
-    rows = conn.execute("""SELECT a.exam_id, a.date, a.slot, a.room_id, e.professor, e.subject, r.name AS room_name,
+    rows = conn.execute("""SELECT a.exam_id, a.date, a.slot, a.room_id, e.professor, e.subject, e.duration, r.name AS room_name,
                                   r.building AS room_building, r.capacity, r.blocked,
                                   e.students * (e.spacing + 1) AS seats,
                                   EXISTS (SELECT 1 FROM exam_faculty_rooms f WHERE f.room_id = a.room_id
@@ -643,33 +787,63 @@ def confirm(conn, session, by=None):
                            WHERE e.session_id = ? AND a.exam_id NOT IN (SELECT exam_id FROM exam_bookings)""",
                         (session['faculty_code'], session['id'])).fetchall()
     for row in rows:
-        # The draft may be older than a change on the Rooms screen.
+        # The draft may be older than a change on the Rooms screen or Timetable.
         room = room_display(row['room_name'], row['room_building'])
+        tt = blocked.get((row['room_id'], date.fromisoformat(row['date']), row['slot'])) if blocked else None
         stale = (f"{room} is no longer in the faculty's list" if not row['listed']
                  else f'{room} is blocked' if row['blocked']
                  else f'{room} has no capacity filled in' if row['capacity'] is None
                  else f'{room} has {row["capacity"]} seats; the exam needs {row["seats"]}'
-                 if row['capacity'] < row['seats'] else None)
+                 if row['capacity'] < row['seats']
+                 else tt[1] if tt else None)
         if stale:
             conflicts.append({'exam_id': row['exam_id'], 'subject': row['subject'],
                               'message': f'{stale} since the last run. Run again to move this exam.'})
             continue
-        try:
-            conn.execute("""INSERT INTO exam_bookings (room_id, date, slot, faculty_code, exam_id,
-                            professor_norm, subject, confirmed_at, confirmed_by)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                         (row['room_id'], row['date'], row['slot'], session['faculty_code'], row['exam_id'],
-                          norm(row['professor']), row['subject'], _now(), by))
-            booked += 1
-        except sqlite3.IntegrityError:
-            other = conn.execute('SELECT faculty_code, subject FROM exam_bookings '
-                                 'WHERE room_id = ? AND date = ? AND slot = ?',
-                                 (row['room_id'], row['date'], row['slot'])).fetchone()
+        prof_norm = norm(row['professor'])
+        room_existing = conn.execute(
+            """SELECT b.faculty_code, b.subject, b.professor_norm, e.session_id, e.duration
+               FROM exam_bookings b LEFT JOIN exam_exams e ON e.id = b.exam_id
+               WHERE b.room_id = ? AND b.date = ? AND b.slot = ?""",
+            (row['room_id'], row['date'], row['slot'])).fetchall()
+        other = next((r for r in room_existing
+                      if r['session_id'] != session['id'] or r['professor_norm'] != prof_norm), None)
+        if other:
             conflicts.append({
                 'exam_id': row['exam_id'], 'subject': row['subject'],
-                'message': f'{room_display(row["room_name"], row["room_building"])} at {row["slot"]} on {row["date"]} was confirmed meanwhile by '
-                           f'{other["faculty_code"] if other else "another faculty"}'
-                           + (f' ({other["subject"]})' if other else '') + '. Run again to move this exam.'})
+                'message': f'{room} at {row["slot"]} on {row["date"]} was confirmed meanwhile by '
+                           f'{other["faculty_code"]} ({other["subject"]}). Run again to move this exam.'})
+            continue
+        if room_existing:
+            used_min = sum(r['duration'] or 0 for r in room_existing)
+            if used_min + row['duration'] > slot_minutes(row['slot']):
+                conflicts.append({
+                    'exam_id': row['exam_id'], 'subject': row['subject'],
+                    'message': f'{room} at {row["slot"]} on {row["date"]} has only '
+                               f'{slot_minutes(row["slot"]) - used_min} min left. Run again to move this exam.'})
+                continue
+        prof_clashes = conn.execute(
+            """SELECT b.faculty_code, b.subject, b.room_id, e.session_id FROM exam_bookings b
+               LEFT JOIN exam_exams e ON e.id = b.exam_id
+               WHERE b.professor_norm = ? AND b.date = ? AND b.slot = ?""",
+            (prof_norm, row['date'], row['slot'])).fetchall()
+        clash = next((c for c in prof_clashes
+                      if c['session_id'] != session['id']
+                      or (c['room_id'] != row['room_id'] and norm(c['subject']) != norm(row['subject']))), None)
+        if clash:
+            who = (f'faculty {clash["faculty_code"]}' if clash['faculty_code'] != session['faculty_code']
+                   else f'another {session["faculty_code"]} session')
+            conflicts.append({
+                'exam_id': row['exam_id'], 'subject': row['subject'],
+                'message': f'{row["professor"]} already has a confirmed exam ({clash["subject"]}) at {who} '
+                           f'at {row["slot"]} on {row["date"]}. Run again to move this exam.'})
+            continue
+        conn.execute("""INSERT INTO exam_bookings (room_id, date, slot, faculty_code, exam_id,
+                        professor_norm, subject, confirmed_at, confirmed_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     (row['room_id'], row['date'], row['slot'], session['faculty_code'], row['exam_id'],
+                      prof_norm, row['subject'], _now(), by))
+        booked += 1
     return {'booked': booked, 'conflicts': conflicts}
 
 

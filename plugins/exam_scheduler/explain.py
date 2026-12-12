@@ -35,6 +35,9 @@ def explain_unscheduled(problem, exam, placements, optimal=True):
                   if (exam.professor_key, exam.day, s) in problem.professor_busy]
     if len(busy_slots) == len(problem.slots):
         where = sorted({problem.professor_busy[(exam.professor_key, exam.day, s)] for s in busy_slots})
+        if all('another ' in w and ' session' in w for w in where):
+            return _reason(exam, 'professor_elsewhere', f'{exam.professor} already has a confirmed exam in '
+                           f'every interval of {exam.day.isoformat()}: {"; ".join(where)}.')
         return _reason(exam, 'professor_elsewhere', f'{exam.professor} has an exam at another '
                        f'faculty in every interval of {exam.day.isoformat()}: {"; ".join(where)}.')
     options = free_options(problem, exam)
@@ -50,6 +53,10 @@ def explain_unscheduled(problem, exam, placements, optimal=True):
         if list(sources) == [SOURCE_NAMES['unverified']]:
             return _reason(exam, 'unverified', f'Room occupancy for {exam.day.isoformat()} could not '
                            'be verified for the suitable rooms, so they are not used.')
+        if list(sources) == ['a block on the Rooms screen']:
+            return _reason(exam, 'room_blocked', f'The suitable rooms ({len(fitting)}) are blocked on the Rooms screen.')
+        if not sources:
+            return _reason(exam, 'duration', f'No interval fits {exam.duration} min when {exam.professor} is free.')
         return _reason(exam, 'rooms_taken', f'The suitable rooms ({len(fitting)}) are occupied in '
                        f'every free interval, by {", ".join(sources)}.')
     return _conflict_reason(problem, exam, options, placements, optimal)

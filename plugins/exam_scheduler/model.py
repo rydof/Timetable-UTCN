@@ -55,6 +55,30 @@ def slot_minutes(label):
     return end - start
 
 
+def sub_slots_for(items):
+    """Assign sequential sub-intervals when 2+ exams share (day, slot, room).
+
+    ``items``: iterable of (exam_id, day_key, slot, room_id, duration).
+    Returns {exam_id: 'HH:MM-HH:MM'} only for exams in shared slots.
+    """
+    groups = {}
+    for exam_id, day_key, slot, room_id, duration in items:
+        if slot and room_id:
+            groups.setdefault((day_key, slot, room_id), []).append((exam_id, duration))
+    result = {}
+    for (_, slot, _), entries in groups.items():
+        if len(entries) < 2:
+            continue
+        parsed = parse_slot(slot)
+        if not parsed:
+            continue
+        cursor = parsed[0]
+        for exam_id, duration in sorted(entries, key=lambda item: item[0]):
+            result[exam_id] = slot_label(cursor, cursor + duration)
+            cursor += duration
+    return result
+
+
 def room_display(name, building=None):
     """How a secretary names a room: 'UTCN - DAIC - Aula A1' -> 'Aula A1 (DAIC)'."""
     short = str(name or '').rsplit(' - ', 1)[-1].strip() or str(name or '')

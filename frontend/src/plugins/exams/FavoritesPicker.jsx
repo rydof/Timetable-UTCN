@@ -46,7 +46,7 @@ export default function FavoritesPicker({ exam, choices, roomName, onToggle }) {
       const rect = buttonRef.current.getBoundingClientRect()
       const below = window.innerHeight - rect.bottom
       setPlace({
-        left: Math.min(rect.left, window.innerWidth - 230),
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 230)),
         ...(below < 240 ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
       })
     }
@@ -58,12 +58,16 @@ export default function FavoritesPicker({ exam, choices, roomName, onToggle }) {
     count === 0 ? 'None' : count === 1 ? roomName(exam.favorites[0]) : `${roomName(exam.favorites[0])} +${count - 1}`
 
   return (
-    <div className="ep-favpick">
+    <div
+      className="ep-favpick"
+      onBlur={(e) => {
+        if (open && !e.currentTarget.contains(e.relatedTarget)) setOpen(false)
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
         className={'ep-favpick-button' + (count ? ' on' : '')}
-        aria-haspopup="true"
         aria-expanded={open}
         aria-label={`Favourite rooms for ${exam.subject}: ${count ? exam.favorites.map(roomName).join(', ') : 'none'}`}
         title={count ? exam.favorites.map(roomName).join(', ') : 'No favourite rooms'}

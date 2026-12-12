@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 from ortools.sat.python import cp_model
 
-from .model import slot_minutes, who_label
+from .model import parse_slot, slot_minutes, who_label
 
 
 @dataclass
@@ -100,13 +100,17 @@ def candidates(problem, exam):
 
 
 def _clash(a, b, a_room, b_room):
-    if a_room == b_room:
-        return 'the same room'
+    if a_room is not None and a_room == b_room:
+        if a.professor_key != b.professor_key:
+            return 'the same room'
+        if a.duration + b.duration > 180:
+            return 'the same room'
     common = set(a.groups) & set(b.groups)
     if common:
         return who_label(common)
     if a.professor_key == b.professor_key and a.subject_key != b.subject_key:
-        return f'professor {a.professor}'
+        if a_room is None or b_room is None or a_room != b_room or a.duration + b.duration > 180:
+            return f'professor {a.professor}'
     return None
 
 
@@ -146,9 +150,20 @@ def validate_pins(problem):
                         for reason in room_problems(problem, exam, slot, room_id):
                             add(exam.id, 'pin', reason)
     fixed = {e.id: problem.locked.get(e.id) or problem.pins.get(e.id) for e in problem.exams}
-    full = [e for e in problem.exams if fixed[e.id] and all(fixed[e.id]) and e.id not in invalid]
-    for i, a in enumerate(full):
-        for b in full[i + 1:]:
+    with_slot = [e for e in problem.exams if fixed[e.id] and fixed[e.id][0] and e.id not in invalid]
+    for (day, slot, room_id), group in sorted(
+            ((k, [e for e in with_slot if e.day == k[0] and fixed[e.id][0] == k[1] and fixed[e.id][1] == k[2]])
+             for k in {(e.day, fixed[e.id][0], fixed[e.id][1]) for e in with_slot if fixed[e.id][1] is not None}),
+            key=lambda item: item[0]):
+        if len(group) > 1 and len({e.professor_key for e in group}) == 1:
+            total = sum(e.duration for e in group)
+            limit = slot_minutes(slot)
+            if total > limit:
+                for e in group:
+                    add(e.id, 'confirmed' if e.id in problem.locked else 'pin',
+                        f'Combined duration ({total} min) exceeds {slot} ({limit} min).')
+    for i, a in enumerate(with_slot):
+        for b in with_slot[i + 1:]:
             if a.day != b.day or fixed[a.id][0] != fixed[b.id][0]:
                 continue
             what = _clash(a, b, fixed[a.id][1], fixed[b.id][1])
@@ -164,8 +179,9 @@ def _solve_day(problem, exams, time_limit, workers):
     """Returns (chosen {exam_id: (slot, room_id)}, optimal) or None if infeasible."""
     model = cp_model.CpModel()
     x = {}
-    by_room, by_group, by_prof = {}, {}, {}
-    count, keep, fav, waste = [], [], [], []
+    by_room_prof, by_group, by_prof_subj_room = {}, {}, {}
+    count, keep, fav, evening, waste, early = [], [], [], [], [], []
+    slot_index = {s: i for i, s in enumerate(problem.slots)}
     max_waste = 0
     for exam in exams:
         options = candidates(problem, exam)
@@ -175,10 +191,11 @@ def _solve_day(problem, exams, time_limit, workers):
             literal = model.NewBoolVar(f'{exam.id}:{slot}:{room_id}')
             x[(exam.id, slot, room_id)] = literal
             literals.append(literal)
-            by_room.setdefault((slot, room_id), []).append(literal)
+            by_room_prof.setdefault((slot, room_id), {}).setdefault(exam.professor_key, []).append((exam, literal))
             for group in exam.groups:
                 by_group.setdefault((group, slot), []).append(literal)
-            by_prof.setdefault((exam.professor_key, slot), {}).setdefault(exam.subject_key, []).append(literal)
+            by_prof_subj_room.setdefault((exam.professor_key, slot), {}).setdefault(
+                (exam.subject_key, room_id), []).append(literal)
             extra = problem.room(room_id).capacity - exam.seats
             worst = max(worst, extra)
             waste.append((extra, literal))
@@ -186,31 +203,76 @@ def _solve_day(problem, exams, time_limit, workers):
                 keep.append(literal)
             if room_id in problem.favorites.get(exam.id, ()):
                 fav.append(literal)
+            parsed = parse_slot(slot)
+            if parsed and parsed[0] >= 17 * 60:
+                evening.append(literal)
+            idx = slot_index.get(slot, 0)
+            if idx:
+                early.append((idx, literal))
         max_waste += worst
         if exam.id in problem.pins or exam.id in problem.locked:
             model.AddExactlyOne(literals)
         elif literals:
             model.AddAtMostOne(literals)
         count.extend(literals)
-    for literals in (*by_room.values(), *by_group.values()):
+
+    for literals in by_group.values():
         if len(literals) > 1:
             model.AddAtMostOne(literals)
-    for subjects in by_prof.values():
-        if len(subjects) > 1:      # one subject per professor and interval
-            indicators = []
-            for literals in subjects.values():
-                teaches = model.NewBoolVar('')
-                for literal in literals:
-                    model.AddImplication(literal, teaches)
-                indicators.append(teaches)
-            model.AddAtMostOne(indicators)
 
-    n = len(exams)
-    w_fav = max_waste + 1
-    w_keep = n * w_fav + max_waste + 1
-    w_count = n * w_keep + n * w_fav + max_waste + 1
-    model.Maximize(w_count * sum(count) + w_keep * sum(keep) + w_fav * sum(fav)
-                   - sum(extra * literal for extra, literal in waste))
+    room_blocks = []
+    for (slot, _room_id), prof_map in by_room_prof.items():
+        limit = slot_minutes(slot)
+        prof_indicators = []
+        for prof_items in prof_map.values():
+            if len(prof_items) == 1:
+                prof_indicators.append(prof_items[0][1])
+            else:
+                ind = model.NewBoolVar('')
+                for _ex, lit in prof_items:
+                    model.AddImplication(lit, ind)
+                model.Add(sum(ex.duration * lit for ex, lit in prof_items) <= limit)
+                prof_indicators.append(ind)
+        if len(prof_indicators) > 1:
+            model.AddAtMostOne(prof_indicators)
+        room_blocks.extend(prof_indicators)
+
+    for pairs in by_prof_subj_room.values():
+        if len({subj for subj, _ in pairs}) <= 1:
+            continue
+        indicators = {}
+        for (subj, room_id), literals in pairs.items():
+            if len(literals) == 1:
+                indicators[(subj, room_id)] = literals[0]
+            else:
+                ind = model.NewBoolVar('')
+                for lit in literals:
+                    model.AddImplication(lit, ind)
+                indicators[(subj, room_id)] = ind
+        items = list(indicators.items())
+        for i, ((s1, r1), ind1) in enumerate(items):
+            for (s2, r2), ind2 in items[i + 1:]:
+                if s1 != s2 and r1 != r2:
+                    model.AddBoolOr([ind1.Not(), ind2.Not()])
+
+    # Lexicographic weights (strict order):
+    # 1. count, 2. keep, 3. fav, 4. -evening, 5. -room_blocks, 6. -waste, 7. -early
+    max_early = len(exams) * max(len(problem.slots) - 1, 1)
+    w_waste = max_early + 1
+    w_block = max_waste * w_waste + max_early + 1
+    w_eve = len(room_blocks) * w_block + w_block
+    w_fav = len(evening) * w_eve + w_eve
+    w_keep = len(fav) * w_fav + w_fav
+    w_count = len(keep) * w_keep + w_keep
+    model.Maximize(
+        w_count * sum(count)
+        + w_keep * sum(keep)
+        + w_fav * sum(fav)
+        - w_eve * sum(evening)
+        - w_block * sum(room_blocks)
+        - w_waste * sum(extra * literal for extra, literal in waste)
+        - sum(idx * literal for idx, literal in early)
+    )
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
@@ -238,8 +300,21 @@ def solve(problem, time_limit=5.0, workers=8):
         exams = [e for e in problem.exams if e.day == day]
         solved = _solve_day(problem, exams, time_limit, workers)
         if solved is None:   # only fixed exams can make a day infeasible
-            for exam in exams:
-                if exam.id in problem.pins or exam.id in problem.locked:
+            fixed_exams = [e for e in exams if e.id in problem.pins or e.id in problem.locked]
+            culprits = set(e.id for e in fixed_exams)
+            for candidate in fixed_exams:
+                # Chinneck deletion filter: if removing this exam's pin/lock makes the day feasible, it's in the IIS
+                sub = Problem(
+                    exams=[e for e in exams if e.id != candidate.id or e.id in culprits],
+                    rooms=problem.rooms, slots=problem.slots, blocked=problem.blocked,
+                    professor_busy=problem.professor_busy,
+                    pins={k: v for k, v in problem.pins.items() if k in culprits and k != candidate.id},
+                    locked={k: v for k, v in problem.locked.items() if k in culprits and k != candidate.id},
+                )
+                if _solve_day(sub, exams, min(time_limit, 1.0), 1) is None:
+                    culprits.discard(candidate.id)
+            for exam in fixed_exams:
+                if exam.id in culprits:
                     result.invalid.append({
                         'exam_id': exam.id,
                         'kind': 'confirmed' if exam.id in problem.locked else 'pin',

@@ -20,6 +20,8 @@ import {
 const ExamCard = React.memo(function ExamCard({ exam, room, roomName, actions, busy }) {
   const confirmed = Boolean(exam.confirmed)
   const fullPin = exam.pin && exam.pin.slot && exam.pin.room_id
+  const partialPin = exam.pin && !fullPin
+  const pinLabel = fullPin ? 'Fixed' : exam.pin?.slot ? 'Time fixed' : 'Room fixed'
   return (
     <div
       className={
@@ -31,6 +33,9 @@ const ExamCard = React.memo(function ExamCard({ exam, room, roomName, actions, b
     >
       <div className="ep-card-title">
         <strong>{exam.subject}</strong>
+        {placeOf(exam)?.sub_slot && (
+          <span className="ep-sub-slot">{slotText(placeOf(exam).sub_slot)}</span>
+        )}
       </div>
       <span className="ep-sub">
         {exam.professor} · {groupsText(exam)}
@@ -42,7 +47,7 @@ const ExamCard = React.memo(function ExamCard({ exam, room, roomName, actions, b
       {exam.change && <span className="ep-change">{changeText(exam.change, roomName)}</span>}
       <div className="ep-card-actions">
         {confirmed && <span className="ep-badge confirmed">Confirmed</span>}
-        {!confirmed && exam.pin && <span className="ep-badge pinned">Fixed</span>}
+        {!confirmed && exam.pin && <span className="ep-badge pinned">{pinLabel}</span>}
         {!confirmed && !exam.pin && <span className="ep-legend-draft">Draft</span>}
         {confirmed ? (
           <button
@@ -65,15 +70,28 @@ const ExamCard = React.memo(function ExamCard({ exam, room, roomName, actions, b
             Unfix
           </button>
         ) : (
-          <button
-            type="button"
-            className="ep-link"
-            disabled={busy}
-            title="Keep this exam in this interval and room on the next runs"
-            onClick={() => actions.pin(exam, placeOf(exam).slot, room.id)}
-          >
-            Fix here
-          </button>
+          <>
+            {partialPin && (
+              <button
+                type="button"
+                className="ep-link"
+                disabled={busy}
+                title="Let the planner move this exam again"
+                onClick={() => actions.pin(exam, null, null)}
+              >
+                Unfix
+              </button>
+            )}
+            <button
+              type="button"
+              className="ep-link"
+              disabled={busy}
+              title="Keep this exam in this interval and room on the next runs"
+              onClick={() => actions.pin(exam, placeOf(exam).slot, room.id)}
+            >
+              Fix here
+            </button>
+          </>
         )}
       </div>
     </div>
@@ -93,7 +111,9 @@ function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
       </section>
     )
   const at = (slot, roomId) =>
-    placed.find((e) => placeOf(e).slot === slot && placeOf(e).room_id === roomId)
+    placed
+      .filter((e) => placeOf(e).slot === slot && placeOf(e).room_id === roomId)
+      .sort((a, b) => (placeOf(a).sub_slot || '').localeCompare(placeOf(b).sub_slot || '') || a.id - b.id)
   return (
     <section className="ep-day-grid" id={`ep-day-${date}`} aria-label={formatDay(date)}>
       <h4>
@@ -122,11 +142,15 @@ function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
                   {slotText(slot)}
                 </th>
                 {used.map((room) => {
-                  const exam = at(slot, room.id)
+                  const cellExams = at(slot, room.id)
                   return (
                     <td key={room.id}>
-                      {exam && (
-                        <ExamCard exam={exam} room={room} roomName={roomName} actions={actions} busy={busy} />
+                      {cellExams.length > 0 && (
+                        <div className="ep-cell-stack">
+                          {cellExams.map((exam) => (
+                            <ExamCard key={exam.id} exam={exam} room={room} roomName={roomName} actions={actions} busy={busy} />
+                          ))}
+                        </div>
                       )}
                     </td>
                   )
@@ -168,7 +192,12 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
   }
   const planned = exams.filter((e) => e.assignment && !e.confirmed).length
   const confirmedCount = exams.filter((e) => e.confirmed).length
-  const unscheduled = run?.status === 'ok' ? run.unscheduled : []
+  const placedCount = exams.filter(placeOf).length
+  const examById = new Map(exams.map((e) => [e.id, e]))
+  const unscheduled = (run?.status === 'ok' ? run.unscheduled : []).filter((u) => {
+    const ex = examById.get(u.exam_id)
+    return ex && !placeOf(ex)
+  })
   const steps = sessionSteps(detail)
   const notPlanned = steps.counts.not_planned
 
@@ -318,7 +347,7 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
           <div>
             <dt>Placed</dt>
             <dd>
-              {run.stats.scheduled}/{run.stats.exams}
+              {placedCount}/{exams.length}
             </dd>
           </div>
           <div>
@@ -465,7 +494,7 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
                         )}
                         <p>{u.reason}</p>
                       </div>
-                      {['no_rooms', 'no_capacity', 'capacity'].includes(u.code) && setView && (
+                      {['no_rooms', 'no_capacity', 'capacity', 'room_blocked'].includes(u.code) && setView && (
                         <button type="button" className="btn ep-no-print" onClick={() => setView('rooms')}>
                           Open Rooms
                         </button>

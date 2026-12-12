@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import Icon from '../../Icon'
 import { addLocalDays, localDateStr } from '../../lib'
 
-export const MAX_DAYS = 31
+export const MAX_DAYS = 62
 const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
 
 // Noon avoids skipping or repeating dates on daylight-saving changes.

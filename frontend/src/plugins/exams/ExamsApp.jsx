@@ -163,10 +163,34 @@ export default function ExamsApp() {
   }, [])
 
   useEffect(() => {
+    try {
+      const url = new URL(window.location.href)
+      if (url.searchParams.get('tab') !== 'exams') {
+        url.searchParams.set('tab', 'exams')
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+      }
+    } catch (e) {}
+    return () => {
+      try {
+        const url = new URL(window.location.href)
+        if (url.searchParams.get('tab') === 'exams') {
+          url.searchParams.delete('tab')
+          window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+        }
+      } catch (e) {}
+    }
+  }, [])
+
+  useEffect(() => {
+    let current = true
     call('/config').then((res) => {
+      if (!current) return
       if (res.ok) setConfig(res.data)
       else if (res.status !== 401) setError(res.data?.error || 'Could not load the planner.')
     })
+    return () => {
+      current = false
+    }
   }, [call])
 
   useEffect(() => {

@@ -146,8 +146,18 @@ def _records(filename, content, errors, info=None):
             records.append((f'item {i}', {_header_key(k): v for k, v in item.items()}))
         return _map_columns(filename, records, errors)
 
-    head = '\n'.join(text.splitlines()[:8])
-    delimiter = ';' if head.count(';') > head.count(',') else ','
+    sample = [line for line in text.splitlines()[:12] if line.strip()]
+    delimiter = None
+    for cand in (';', ','):
+        for cells in csv.reader(io.StringIO('\n'.join(sample)), delimiter=cand):
+            if len(cells) >= 2 and any(_field_of(c) == 'subject' for c in cells):
+                delimiter = cand
+                break
+        if delimiter:
+            break
+    if delimiter is None:
+        head = '\n'.join(sample)
+        delimiter = ';' if head.count(';') > head.count(',') else ','
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
     lines = [(reader.line_num, cells) for cells in reader]
     # The table starts at the line naming its columns (the one with
@@ -172,6 +182,11 @@ def _records(filename, content, errors, info=None):
     records = []
     for number, cells in lines[start + 1:]:
         if not any(c.strip() for c in cells):
+            continue
+        if len(cells) > len(header) and any(c.strip() for c in cells[len(header):]):
+            errors.append({'file': filename, 'row': f'row {number}',
+                           'message': 'Too many columns on this row (if listing multiple groups in a '
+                                      'comma-separated file, wrap them in quotes or separate them with "|").'})
             continue
         records.append((f'row {number}', dict(zip(header, cells))))
     return _map_columns(filename, records, errors, header)

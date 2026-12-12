@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import PeriodPicker from './PeriodPicker'
 import { ask } from './ConfirmDialog'
+import { useModal } from './useModal'
 import { periodText, plural, sessionPhase, sessionTitle, suggestSessionName } from './examLib'
 
 const PHASE_LABEL = { past: 'Past', current: 'In progress', upcoming: 'Upcoming' }
@@ -17,43 +18,23 @@ export default function SessionsDialog({ call, onClose, onChanged }) {
   const [message, setMessage] = useState(null)
   const [busy, setBusy] = useState(false)
   const box = useRef(null)
-  const close = useRef(onClose)
-  close.current = onClose
+  const pressedOutside = useRef(false)
   const suggested = suggestSessionName(period.from, period.to)
   const nameValue = nameTouched ? name : suggested
 
+  useModal(box, onClose, { initialFocusSelector: 'h3 + button, button' })
+
   useEffect(() => {
+    let current = true
     call('/periods').then((res) => {
+      if (!current) return
       if (res.ok) setList(res.data.periods)
       else setMessage({ error: true, text: res.data?.error || 'The sessions could not be loaded.' })
     })
-  }, [call])
-
-  // Esc closes (unless a part of the dialog used it), Tab stays inside, and
-  // the focus goes back to the button that opened it.
-  useEffect(() => {
-    const opener = document.activeElement
-    box.current?.querySelector('h3 + button, button')?.focus()
-    const onKey = (e) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) close.current()
-      if (e.key !== 'Tab' || !box.current) return
-      const items = [...box.current.querySelectorAll('button:not(:disabled), input, [tabindex="0"]')]
-      if (!items.length) return
-      const [first, last] = [items[0], items[items.length - 1]]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey)
     return () => {
-      document.removeEventListener('keydown', onKey)
-      opener?.focus?.()
+      current = false
     }
-  }, [])
+  }, [call])
 
   function changed(periods, text) {
     setList(periods)
@@ -102,7 +83,16 @@ export default function SessionsDialog({ call, onClose, onChanged }) {
   }
 
   return (
-    <div className="ep-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="ep-overlay"
+      onMouseDown={(e) => {
+        pressedOutside.current = e.target === e.currentTarget
+      }}
+      onMouseUp={(e) => {
+        if (pressedOutside.current && e.target === e.currentTarget) onClose()
+        pressedOutside.current = false
+      }}
+    >
       <div
         ref={box}
         className="ep-dialog ep-dialog-wide"

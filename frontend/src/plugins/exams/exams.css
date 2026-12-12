@@ -321,7 +321,7 @@
   width: 104px;
 }
 .ep-col-status {
-  width: 72px;
+  width: 108px;
 }
 .ep-danger-link {
   color: var(--danger) !important;
@@ -365,7 +365,10 @@
 .ep-save {
   font-size: 12px;
   color: var(--text-faint);
-  white-space: nowrap;
+  white-space: normal;
+}
+.ep-save.error {
+  color: var(--danger);
 }
 .ep-favpick-button {
   display: inline-flex;
@@ -524,6 +527,21 @@
   justify-content: space-between;
   gap: 6px;
   align-items: flex-start;
+}
+.ep-cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ep-sub-slot {
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  background: var(--accent-bg);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 .ep-change {
   font-size: 12px;
@@ -1659,6 +1677,8 @@ a.ep-chip {
   display: grid;
   place-items: center;
   padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: rgb(0 0 0 / 0.42);
 }
 [data-theme='dark'] .ep-overlay {

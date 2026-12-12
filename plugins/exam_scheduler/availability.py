@@ -101,7 +101,10 @@ def blocked_slots(rooms, inventory, payload, days, slots, now=None):
         sources = room_sources(room.get('email'), inventory)
         for day in days:
             if not sources:
-                problem = 'the room has no calendar in the Timetable'
+                has_disabled = any(item.get('url') and _norm(item.get('email')) == _norm(room.get('email'))
+                                   and item.get('enabled') == 0 for item in inventory or [])
+                problem = ('the room calendar is disabled in the Timetable' if has_disabled
+                           else 'the room has no calendar in the Timetable')
             elif any(s not in calendars for s in sources):
                 problem = 'the room calendar is missing from the Timetable data'
             else:
@@ -112,8 +115,10 @@ def blocked_slots(rooms, inventory, payload, days, slots, now=None):
                                                         UNVERIFIED)
                 continue
             for event in events:
-                same_room = (_norm(event.get('room')) == _norm(room.get('label'))
-                             and (not event.get('building') or _norm(event.get('building')) == _norm(room.get('building'))))
+                room_label = _norm(room.get('label'))
+                same_room = (bool(room_label)
+                             and _norm(event.get('room')) == room_label
+                             and _norm(event.get('building')) == _norm(room.get('building')))
                 if event.get('source') not in sources and not same_room:
                     continue
                 span = _event_span(event, day)

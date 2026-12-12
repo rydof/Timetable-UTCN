@@ -9,7 +9,15 @@ export function formatDay(iso) {
 
 export const slotText = (slot) => (slot || '').replace('-', '–')
 
-export function readFile(file) {
+export async function readFile(file) {
+  if (typeof file?.arrayBuffer === 'function') {
+    const buf = await file.arrayBuffer()
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+    } catch (e) {
+      return new TextDecoder('windows-1250').decode(buf)
+    }
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result || ''))
@@ -249,7 +257,7 @@ export function groupOverview(exams) {
   const bySeries = ([a], [b]) => (a === missing) - (b === missing) || natural(a, b)
   const byTime = (a, b) =>
     a.date.localeCompare(b.date) ||
-    (a.slot || '~').localeCompare(b.slot || '~') ||
+    (a.sub_slot || a.slot || '~').localeCompare(b.sub_slot || b.slot || '~') ||
     natural(a.subject, b.subject)
   return [...faculties.values()]
     .sort((a, b) => natural(a.code, b.code))

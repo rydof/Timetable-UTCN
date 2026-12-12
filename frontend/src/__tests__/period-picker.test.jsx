@@ -39,12 +39,13 @@ describe('Period picker', () => {
     expect(onChange).toHaveBeenCalledWith({ from: '2027-02-01', to: '2027-02-05' })
   })
 
-  it('limits the period to 31 days and cancels with Escape', () => {
-    setup()
-    fireEvent.click(day('Fri 1 Jan 2027'))
-    expect(day('Mon 1 Feb 2027').disabled).toBe(true)
-    expect(day('Sun 31 Jan 2027').disabled).toBe(false)
-    fireEvent.keyDown(day('Sun 31 Jan 2027'), { key: 'Escape' })
+  it('limits the period to 62 days (matching backend MAX_SESSION_DAYS) and cancels with Escape', () => {
+    setup({ from: '2027-01-18', to: '2027-01-22' })
+    fireEvent.click(day('Mon 18 Jan 2027'))
+    expect(day('Mon 1 Feb 2027').disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    expect(day('Thu 18 Feb 2027').disabled).toBe(false)
+    fireEvent.keyDown(day('Thu 18 Feb 2027'), { key: 'Escape' })
     expect(screen.queryByText(/Now choose/)).toBeNull()
   })
 

@@ -98,7 +98,7 @@ function SeriesTable({ series }) {
             {series.exams.map((exam) => (
               <tr key={exam.id} className={`ep-row-${exam.status}`}>
                 <td className="ep-nowrap">{formatDay(exam.date)}</td>
-                <td className="ep-nowrap">{exam.slot ? slotText(exam.slot) : '—'}</td>
+                <td className="ep-nowrap">{exam.slot ? slotText(exam.sub_slot || exam.slot) : '—'}</td>
                 <td>
                   {exam.room ? (
                     <>
@@ -144,6 +144,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const [spec, setSpec] = useState('')
   const [year, setYear] = useState('')
   const [seriesFilter, setSeriesFilter] = useState('')
+  const [seriesFaculty, setSeriesFaculty] = useState('')
   const [status, setStatus] = useState('')
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState({})
@@ -194,7 +195,19 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
     filterOptions(inSpec.filter((e) => e.faculty_code === code).map((e) => e.series), NO_SERIES)
   ])
   const seriesValue = seriesOptions.includes(seriesFilter) ? seriesFilter : ''
-  const inSeries = inSpec.filter((e) => !seriesValue || e.series === seriesValue)
+  const effectiveSeriesFaculty =
+    seriesValue && seriesGroups.length > 1
+      ? seriesFaculty || (seriesGroups.find(([, vals]) => vals.includes(seriesValue))?.[0] || '')
+      : ''
+  const seriesSelectValue =
+    seriesGroups.length > 1 && seriesValue && effectiveSeriesFaculty
+      ? `${effectiveSeriesFaculty}|${seriesValue}`
+      : seriesValue
+  const inSeries = inSpec.filter(
+    (e) =>
+      (!seriesValue || e.series === seriesValue) &&
+      (!effectiveSeriesFaculty || e.faculty_code === effectiveSeriesFaculty)
+  )
   const searched = inSeries.filter((e) =>
     matches(query, e.subject, e.professor, e.series, e.groups, e.specialization || '', e.room || '', e.building || '')
   )
@@ -217,6 +230,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
     setSpec('')
     setYear('')
     setSeriesFilter('')
+    setSeriesFaculty('')
   }
 
   const allCollapsed = groups.length > 0 && groups.every((g) => collapsed[g.code])
@@ -242,6 +256,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
                 const code = e.target.value
                 setOnlyFaculty(code)
                 setSeriesFilter('') // series names belong to one faculty
+                setSeriesFaculty('')
               }}
               aria-label="Faculty filter"
             >
@@ -304,14 +319,19 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
           <label className="ep-field">
             <span>Series</span>
             <select
-              value={seriesValue}
+              value={seriesSelectValue}
               onChange={(e) => {
                 const value = e.target.value
                 const cut = value.indexOf('|')
                 if (cut > 0) {
-                  setOnlyFaculty(value.slice(0, cut))
+                  const fac = value.slice(0, cut)
+                  setOnlyFaculty(fac)
+                  setSeriesFaculty(fac)
                   setSeriesFilter(value.slice(cut + 1))
-                } else setSeriesFilter(value)
+                } else {
+                  setSeriesFaculty('')
+                  setSeriesFilter(value)
+                }
               }}
               aria-label="Series filter"
               disabled={seriesOptions.length === 0}

@@ -19,12 +19,15 @@ from contextlib import contextmanager
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
-from . import planner, store
+from datetime import date
+from . import availability, planner, store
 from .importer import TEMPLATE, parse_files, parse_period
-from .model import norm
+from .model import norm, sub_slots_for
 
 blueprint = Blueprint('exam_scheduler', __name__)
 MAX_SESSION_DAYS = 62
+MAX_IMPORT_FILES = 100
+MAX_IMPORT_BYTES = 2 * 1024 * 1024
 
 
 def _services():
@@ -200,6 +203,25 @@ def room_faculty(room_id):
                 return jsonify(needs_confirmation=True, pinned=[s for _, s in pinned]), 409
         store.set_room_faculty(conn, room_id, faculty, on)
         return jsonify(room=store.rooms(conn, ids=[room_id])[0])
+
+
+@blueprint.post('/rooms/faculty')
+def rooms_faculty_batch():
+    """Add multiple rooms to the current faculty's list in one transaction."""
+    body = _body()
+    room_ids = body.get('room_ids')
+    on = body.get('on')
+    if on is not True or not isinstance(room_ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in room_ids):
+        return _error('Provide "room_ids" (list of ids) and "on": true.')
+    with _db() as conn:
+        faculty = current_faculty(conn)
+        if not faculty:
+            return _error('Choose your faculty first.', 400)
+        valid_ids = {r['id'] for r in store.rooms(conn, ids=room_ids)}
+        if len(valid_ids) != len(set(room_ids)):
+            return _error('Unknown room.', 404)
+        store.set_rooms_faculty(conn, sorted(valid_ids), faculty, True)
+        return _rooms_payload(conn)
 
 
 # ── Shared sessions: one name and period for every faculty ───────────────
@@ -392,14 +414,21 @@ def _detail(conn, session):
     favorites = store.favorites(conn, session['faculty_code'])
     last_run = json.loads(session['last_run']) if session.get('last_run') else None
     changes = (last_run or {}).get('changes') or {}
+    sub_map = sub_slots_for([
+        (e['id'], e['date'], (booked.get(e['id']) or {}).get('slot') or (assigned.get(e['id']) or (None, None))[0],
+         (booked.get(e['id']) or {}).get('room_id') or (assigned.get(e['id']) or (None, None))[1], e['duration'])
+        for e in exams
+    ])
     for exam in exams:
         pin = pins.get(exam['id'])
         exam['pin'] = {'slot': pin[0], 'room_id': pin[1]} if pin else None
         slot_room = assigned.get(exam['id'])
-        exam['assignment'] = {'slot': slot_room[0], 'room_id': slot_room[1]} if slot_room else None
+        exam['assignment'] = {'slot': slot_room[0], 'room_id': slot_room[1],
+                              'sub_slot': sub_map.get(exam['id'])} if slot_room else None
         booking = booked.get(exam['id'])
         exam['confirmed'] = ({'slot': booking['slot'], 'room_id': booking['room_id'],
-                              'at': booking['confirmed_at']} if booking else None)
+                              'sub_slot': sub_map.get(exam['id']), 'at': booking['confirmed_at']}
+                             if booking else None)
         exam['favorites'] = sorted(favorites.get((norm(exam['subject']), norm(exam['professor'])), ()))
         exam['change'] = changes.get(str(exam['id']))
     # The faculty's rooms, plus any room the session still uses that left the
@@ -430,6 +459,8 @@ def import_files(session_id):
     files = body.get('files')
     if not isinstance(files, list) or not files or not all(isinstance(f, dict) for f in files):
         return _error('Choose at least one file.')
+    if len(files) > MAX_IMPORT_FILES or sum(len(str(f.get('content') or '')) for f in files) > MAX_IMPORT_BYTES:
+        return _error('Too many files or file content too large (limit 2 MB).', 413)
     with _db() as conn:
         session, error = _session_or_error(conn, session_id)
         if error:
@@ -447,7 +478,7 @@ def import_files(session_id):
             return jsonify(needs_confirmation=True, removed=protected, plan=plan), 409
         result = store.apply_import(conn, session_id, rows_by_file)
         return jsonify(added=result['added'], updated=result['updated'],
-                       removed=len(result['removed']), detail=_detail(conn, session))
+                       removed=len(result['removed']), detail=_detail(conn, store.get_session(conn, session_id)))
 
 
 @blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/pin')
@@ -462,6 +493,8 @@ def pin_exam(session_id, exam_id):
         exam = next((e for e in store.exams(conn, session_id) if e['id'] == exam_id), None)
         if exam is None:
             return _error('Exam not found.', 404)
+        if conn.execute('SELECT 1 FROM exam_bookings WHERE exam_id = ?', (exam_id,)).fetchone():
+            return _error('This exam is already confirmed. Retract its booking on the Plan screen first.', 409)
         if slot is not None and slot not in store.get_slots(conn):
             return _error('Unknown interval.')
         if room_id is not None and room_id not in {r['id'] for r in store.rooms(conn, session['faculty_code'])}:
@@ -524,7 +557,21 @@ def confirm(session_id):
         session, error = _session_or_error(conn, session_id)
         if error:
             return error
-        result = store.confirm(conn, session)
+        services = _services()
+        provider, inventory = services.get('room_availability'), services.get('room_inventory')
+        try:
+            if provider is None or inventory is None:
+                raise RuntimeError('No timetable is connected.')
+            payload = provider(parse_period(session['date_from']), parse_period(session['date_to']))
+            rooms_inventory = inventory()
+        except Exception as exc:
+            current_app.logger.warning('Exam planner: availability unknown on confirm: %s', exc)
+            return _error('Room occupancy cannot be verified right now (a timetable import may be '
+                          'running). Nothing was reserved; try again in a few minutes.', 503)
+        days = sorted({date.fromisoformat(e['date']) for e in store.exams(conn, session_id)})
+        tt_blocked = availability.blocked_slots(
+            store.rooms(conn, session['faculty_code']), rooms_inventory, payload, days, store.get_slots(conn))
+        result = store.confirm(conn, session, blocked=tt_blocked)
         conn.commit()
         return jsonify(**result, detail=_detail(conn, session))
 
@@ -600,12 +647,13 @@ def export(session_id):
         return exam['confirmed'] or exam['assignment']
 
     rows = []
-    for exam in sorted(detail['exams'], key=lambda e: (e['date'], (place_of(e) or {}).get('slot') or '~',
+    for exam in sorted(detail['exams'], key=lambda e: (e['date'],
+                                                      (place_of(e) or {}).get('sub_slot') or (place_of(e) or {}).get('slot') or '~',
                                                       norm(e['subject']))):
         place = place_of(exam)
         room = rooms.get(place['room_id'], {}) if place else {}
         status = _status(exam, reasons)
-        rows.append([exam['date'], place['slot'] if place else '', short_room_name(room) if room else '',
+        rows.append([exam['date'], (place.get('sub_slot') or place['slot']) if place else '', short_room_name(room) if room else '',
                      room.get('building') or '', exam['subject'], exam['professor'], exam.get('series') or '',
                      groups_text(exam['groups']), exam['students'], exam['spacing'], STATUS_TEXT[status],
                      reasons.get(exam['id'], '') if status == 'unscheduled' else ''])
@@ -656,7 +704,7 @@ def overview_csv():
     with _db() as conn:
         exams = _overview_exams(conn)
     rows = [[exam['faculty_code'], exam['series'], exam['specialization'] or '', exam['year'] or '',
-             exam['date'], exam['slot'] or '',
+             exam['date'], exam.get('sub_slot') or exam['slot'] or '',
              short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
              exam['building'] or '', exam['subject'], exam['professor'], groups_text(exam['groups']),
              exam['students'], STATUS_TEXT[exam['status']], exam['reason'] or '']

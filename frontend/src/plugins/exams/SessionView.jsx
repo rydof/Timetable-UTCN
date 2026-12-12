@@ -37,7 +37,11 @@ function SessionPicker({ call, faculty, setSessionId, sessionsVersion, openSessi
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    call('/periods').then((res) => res.ok && setList(res.data.periods))
+    let current = true
+    call('/periods').then((res) => current && res.ok && setList(res.data.periods))
+    return () => {
+      current = false
+    }
   }, [call, faculty, sessionsVersion])
 
   async function open(p) {
@@ -220,8 +224,12 @@ function ImportBox({ call, faculty, detail, setDetail, config }) {
   const files = importedFiles(detail.exams)
 
   useEffect(() => {
-    if (!config?.demo) return
-    call('/samples').then((res) => res.ok && setSamples(res.data.filter((s) => s.faculty === faculty)))
+    if (!config?.demo) return undefined
+    let current = true
+    call('/samples').then((res) => current && res.ok && setSamples(res.data.filter((s) => s.faculty === faculty)))
+    return () => {
+      current = false
+    }
   }, [call, config, faculty])
 
   async function send(list, confirmRemovals = false) {
@@ -345,9 +353,13 @@ function ImportBox({ call, faculty, detail, setDetail, config }) {
                 {r.subject} ({r.professor}) —{' '}
                 {r.date_changed
                   ? `moved from ${formatDay(r.from)} to ${formatDay(r.to)}: its confirmed room on ${formatDay(r.from)} will be released`
-                  : r.confirmed
-                    ? 'no longer in the files: it will be removed and its room released'
-                    : 'no longer in the files: it will be removed'}
+                  : r.outgrown
+                    ? `now needs ${r.seats} seats (room has ${r.capacity ?? 'no'} seats): its confirmed room will be released`
+                    : r.professor_conflict
+                      ? `${r.professor} already has another confirmed exam in that interval: its confirmed room will be released`
+                      : r.confirmed
+                        ? 'no longer in the files: it will be removed and its room released'
+                        : 'no longer in the files: it will be removed'}
               </li>
             ))}
           </ul>
@@ -661,7 +673,7 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
                         <StatusBadge status={status} reason={reason} />
                         {place && (
                           <span className="ep-sub ep-nowrap">
-                            {slotText(place.slot)} · {roomName(place.room_id)}
+                            {slotText(place.sub_slot || place.slot)} · {roomName(place.room_id)}
                           </span>
                         )}
                         {reason && <span className="ep-sub ep-reason">{reason}</span>}

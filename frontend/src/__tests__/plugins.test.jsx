@@ -726,3 +726,144 @@ describe('managing sessions', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
+
+
+describe('audit regression fixes', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('prunes deleted unscheduled exams from ResultView and shows live Placed count', async () => {
+    const staleDetail = {
+      ...detail,
+      exams: detail.exams.slice(0, 2),
+      last_run: { ...detail.last_run, stats: { ...detail.last_run.stats, exams: 3, scheduled: 2 } }
+    }
+    vi.stubGlobal('fetch', server({ 'GET /sessions/5': () => respond(200, staleDetail) }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Plan', exact: true }))
+    expect(await screen.findByText('2/2')).toBeTruthy()
+    expect(screen.queryByText('Not scheduled (1)')).toBeNull()
+  })
+
+  it('offers Unfix on partially pinned ExamCard and Open Rooms for room_blocked', async () => {
+    const partialDetail = {
+      ...detail,
+      exams: [
+        exam(1, 'Algorithms', { pin: { slot: '11:00-14:00', room_id: null }, assignment: { slot: '11:00-14:00', room_id: 2 } }),
+        exam(3, 'Electronics', { students: 140 })
+      ],
+      last_run: {
+        ...detail.last_run,
+        unscheduled: [{ exam_id: 3, subject: 'Electronics', code: 'room_blocked', reason: 'The suitable rooms (1) are blocked on the Rooms screen.' }]
+      }
+    }
+    vi.stubGlobal('fetch', server({ 'GET /sessions/5': () => respond(200, partialDetail) }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: 'Plan', exact: true }))
+    const card = (await screen.findByText('Algorithms')).closest('.ep-exam-card')
+    expect(within(card).getByRole('button', { name: 'Unfix' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open Rooms' })).toBeTruthy()
+  })
+
+  it('keeps OverviewView Series filter synced after clearing Specialization', async () => {
+    const list = [
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { specialization: 'CTI', year: '2' }),
+      overviewExam(2, 'AC', 'CTI2-B', '2027-01-26', '08:00-11:00', { specialization: 'CTI', year: '2' }),
+      overviewExam(3, 'IE', 'ie-an1', '2027-01-25', '08:00-11:00')
+    ]
+    vi.stubGlobal('fetch', server({
+      'GET /overview': () => respond(200, { exams: list, sessions: [], faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] })
+    }))
+    localStorage.setItem('utcn-exam-view', 'overview')
+    render(<ExamsApp />)
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText('Series CTI2-A')
+    fireEvent.change(screen.getByLabelText('Specialization filter'), { target: { value: 'CTI' } })
+    fireEvent.change(screen.getByLabelText('Series filter'), { target: { value: 'CTI2-B' } })
+    fireEvent.change(screen.getByLabelText('Specialization filter'), { target: { value: '' } })
+    expect(screen.getByLabelText('Series filter').value).toBe('AC|CTI2-B')
+    expect(screen.queryByText('Series CTI2-A')).toBeNull()
+  })
+
+  it('clears RoomsView capacity error when restoring original value', async () => {
+    const allRooms = [
+      { id: 1, name: 'UTCN - Baritiu - Sala 40', label: '40', building: 'Baritiu', capacity: 80, blocked: false, faculties: ['AC'], booked: {} }
+    ]
+    vi.stubGlobal('fetch', server({ 'GET /rooms': () => respond(200, { rooms: allRooms, slots: [] }) }))
+    localStorage.setItem('utcn-exam-view', 'rooms')
+    render(<ExamsApp />)
+    const input = await screen.findByLabelText('Capacity of UTCN - Baritiu - Sala 40')
+    fireEvent.change(input, { target: { value: '-5' } })
+    fireEvent.blur(input)
+    expect(await screen.findByText('Use a whole number')).toBeTruthy()
+    fireEvent.change(input, { target: { value: '80' } })
+    fireEvent.blur(input)
+    expect(screen.queryByText('Use a whole number')).toBeNull()
+  })
+
+  it('syncs ?tab=exams in URL on mount', async () => {
+    vi.stubGlobal('fetch', server())
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('exams')
+  })
+})
+
+
+describe('shared sub-slot display', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('renders stacked shared-slot ExamCards with exact sub-intervals across Plan, Exams, and All exams', async () => {
+    const sharedDetail = {
+      ...detail,
+      exams: [
+        exam(1, 'POO', { groups: ['30221', '30222'], assignment: { slot: '08:00-11:00', sub_slot: '08:00-09:30', room_id: 2 } }),
+        exam(2, 'POO', { groups: ['30223'], assignment: { slot: '08:00-11:00', sub_slot: '09:30-11:00', room_id: 2 } }),
+        exam(3, 'Databases', { assignment: { slot: '11:00-14:00', sub_slot: null, room_id: 1 } }),
+      ],
+    }
+    const overExams = [
+      overviewExam(2, 'AC', 'CTI2-A', '2027-01-26', '08:00-11:00', { subject: 'POO', sub_slot: '09:30-11:00' }),
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-26', '08:00-11:00', { subject: 'POO', sub_slot: '08:00-09:30' }),
+    ]
+    vi.stubGlobal('fetch', server({
+      'GET /sessions/5': () => respond(200, sharedDetail),
+      'GET /overview': () => respond(200, { exams: overExams, sessions: [], faculties: [{ code: 'AC', name: 'Automation' }], slots: [] }),
+    }))
+    render(<ExamsApp />)
+    await screen.findByText('08:00–09:30 · BT 503')
+    expect(screen.getByText('09:30–11:00 · BT 503')).toBeTruthy()
+    expect(screen.getByText('11:00–14:00 · 40')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Plan', exact: true }))
+    expect((await screen.findAllByText('POO')).length).toBe(2)
+    expect(screen.getByText('08:00–09:30')).toBeTruthy()
+    expect(screen.getByText('09:30–11:00')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'All exams', exact: true }))
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText('08:00–09:30')
+    expect(screen.getByText('09:30–11:00')).toBeTruthy()
+  })
+})
