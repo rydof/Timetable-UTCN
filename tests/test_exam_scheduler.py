@@ -262,6 +262,29 @@ def test_an_exam_already_in_a_favourite_room_stays_there():
     assert placed(solve(p)) == {1: ('11:00-14:00', 3)}
 
 
+def test_own_rooms_beat_rooms_other_faculties_share():
+    # Room 1 fits best but two other faculties list it too: the exam takes
+    # the faculty's own room 2 and leaves the shared hall for them.
+    p = problem([exam(1, students=20)], rooms(25, 40), slots=['08:00-11:00'], shared={1: 2})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 2)}
+    p.shared = {1: 2, 2: 1}                                    # the less shared room wins
+    assert placed(solve(p)) == {1: ('08:00-11:00', 2)}
+    p.shared = {}
+    assert placed(solve(p)) == {1: ('08:00-11:00', 1)}        # best fit again
+
+
+def test_a_shared_room_in_the_morning_beats_an_own_room_in_the_evening():
+    p = problem([exam(1, students=20)], rooms(25, 25), slots=['08:00-11:00', '17:00-20:00'],
+                shared={1: 3}, blocked={(2, DAY, '08:00-11:00'): TIMETABLE})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 1)}
+
+
+def test_favourite_shared_room_still_wins():
+    p = problem([exam(1, students=20)], rooms(25, 40), slots=['08:00-11:00'], shared={1: 2},
+                favorites={1: {1}})
+    assert placed(solve(p)) == {1: ('08:00-11:00', 1)}
+
+
 # ── Reasons and invalid pins ─────────────────────────────────────────────
 
 def test_reason_names_the_group_with_an_exam_in_every_free_interval():
@@ -416,6 +439,23 @@ def new_session(client, faculty, files):
     status, data = call(client, faculty, f'/sessions/{sid}/import', {'files': payload})
     assert status == 200, data
     return sid
+
+
+def test_problem_counts_the_other_faculties_that_list_each_room(tmp_path):
+    from plugins.exam_scheduler import store
+    from plugins.exam_scheduler.planner import build_problem
+    db = samples.sqlite_db(tmp_path / 'shared.db')
+    with db() as conn:
+        samples.seed(conn)
+        a, b, c = [r['id'] for r in store.rooms(conn)[:3]]
+        for room in (a, b, c):
+            for faculty in store.rooms(conn, ids=[room])[0]['faculties']:
+                store.set_room_faculty(conn, room, faculty, False)
+        for faculty, room in (('AC', a), ('AC', b), ('IE', b), ('AC', c), ('IE', c), ('ETTI', c)):
+            store.set_room_faculty(conn, room, faculty, True)
+        session = {'id': 0, 'faculty_code': 'AC', 'date_from': '2027-01-25', 'date_to': '2027-01-29'}
+        p = build_problem(conn, session, samples.inventory(), {})
+    assert a not in p.shared and p.shared[b] == 1 and p.shared[c] == 2
 
 
 def test_routes_require_admin_csrf_and_the_right_faculty(tmp_path, client):

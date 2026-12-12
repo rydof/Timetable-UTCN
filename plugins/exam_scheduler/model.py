@@ -152,6 +152,8 @@ class Problem:
     locked: dict = field(default_factory=dict)        # exam_id -> (slot, room_id), confirmed
     previous: dict = field(default_factory=dict)      # exam_id -> (slot, room_id)
     favorites: dict = field(default_factory=dict)     # exam_id -> {room_id}
+    # room_id -> how many other faculties also list the room (absent = only ours)
+    shared: dict = field(default_factory=dict)
 
     def room(self, room_id):
         return next((r for r in self.rooms if r.id == room_id), None)

@@ -22,8 +22,10 @@ Objective, strictly in this order (lexicographic weights):
   3. fewest moves against the previous run
   4. avoid the evening interval when a daytime one fits
   5. fewest 3-hour room blocks opened
-  6. fewest wasted seats (best fit keeps big rooms for big series)
-  7. earlier intervals first
+  6. own rooms before rooms other faculties also list (an early faculty
+     leaves the shared halls to the others)
+  7. fewest wasted seats (best fit keeps big rooms for big series)
+  8. earlier intervals first
 """
 from __future__ import annotations
 
@@ -183,13 +185,13 @@ def _solve_day(problem, exams, time_limit, workers):
     model = cp_model.CpModel()
     x = {}
     by_room_prof, by_group, by_prof_subj_room = {}, {}, {}
-    count, keep, fav, evening, waste, early = [], [], [], [], [], []
+    count, keep, fav, evening, waste, early, share = [], [], [], [], [], [], []
     slot_index = {s: i for i, s in enumerate(problem.slots)}
-    max_waste = 0
+    max_waste = max_share = 0
     for exam in exams:
         options = candidates(problem, exam)
         literals = []
-        worst = 0
+        worst = worst_share = 0
         for slot, room_id in options:
             literal = model.NewBoolVar(f'{exam.id}:{slot}:{room_id}')
             x[(exam.id, slot, room_id)] = literal
@@ -202,6 +204,10 @@ def _solve_day(problem, exams, time_limit, workers):
             extra = problem.room(room_id).capacity - exam.seats
             worst = max(worst, extra)
             waste.append((extra, literal))
+            others = problem.shared.get(room_id, 0)
+            if others:
+                share.append((others, literal))
+                worst_share = max(worst_share, others)
             if problem.previous.get(exam.id) == (slot, room_id):
                 keep.append(literal)
             if room_id in problem.favorites.get(exam.id, ()):
@@ -213,6 +219,7 @@ def _solve_day(problem, exams, time_limit, workers):
             if idx:
                 early.append((idx, literal))
         max_waste += worst
+        max_share += worst_share
         if exam.id in problem.pins or exam.id in problem.locked:
             model.AddExactlyOne(literals)
         elif literals:
@@ -259,11 +266,12 @@ def _solve_day(problem, exams, time_limit, workers):
                     model.AddBoolOr([ind1.Not(), ind2.Not()])
 
     # Lexicographic weights (strict order):
-    # 1. count, 2. fav, 3. keep, 4. -evening, 5. -room_blocks, 6. -waste, 7. -early
+    # 1. count, 2. fav, 3. keep, 4. -evening, 5. -room_blocks, 6. -shared, 7. -waste, 8. -early
     # (a favourite ticked after a run must win over staying where it was)
     max_early = len(exams) * max(len(problem.slots) - 1, 1)
     w_waste = max_early + 1
-    w_block = max_waste * w_waste + max_early + 1
+    w_share = max_waste * w_waste + max_early + 1
+    w_block = max_share * w_share + w_share
     w_eve = len(room_blocks) * w_block + w_block
     w_keep = len(evening) * w_eve + w_eve
     w_fav = len(keep) * w_keep + w_keep
@@ -274,6 +282,7 @@ def _solve_day(problem, exams, time_limit, workers):
         + w_fav * sum(fav)
         - w_eve * sum(evening)
         - w_block * sum(room_blocks)
+        - w_share * sum(others * literal for others, literal in share)
         - w_waste * sum(extra * literal for extra, literal in waste)
         - sum(idx * literal for idx, literal in early)
     )
@@ -314,6 +323,7 @@ def solve(problem, time_limit=5.0, workers=8):
                     professor_busy=problem.professor_busy,
                     pins={k: v for k, v in problem.pins.items() if k in culprits and k != candidate.id},
                     locked={k: v for k, v in problem.locked.items() if k in culprits and k != candidate.id},
+                    shared=problem.shared,
                 )
                 if _solve_day(sub, exams, min(time_limit, 1.0), 1) is None:
                     culprits.discard(candidate.id)

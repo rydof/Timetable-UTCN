@@ -138,7 +138,8 @@ Room names in reasons are short: "Aula A1 (DAIC)" rather than
 Objective, strictly in order: most exams scheduled → most exams in a favourite
 room (so a favourite ticked after a run moves the exam there) → fewest moves
 against the previous run → avoid evening (17:00–20:00)
-when a daytime slot fits → fewest 3-hour room blocks opened → fewest wasted
+when a daytime slot fits → fewest 3-hour room blocks opened → own rooms before rooms other
+faculties also list (so whoever plans first leaves the shared halls free) → fewest wasted
 seats → earlier intervals first (08:00 → 11:00 → 14:00 → 17:00).
 Solved per day with OR-Tools CP-SAT (5 s limit per day).
 

@@ -71,7 +71,9 @@ def build_problem(conn, session, inventory, payload, now=None):
         exams=exams, rooms=rooms, slots=slots, blocked=blocked, professor_busy=professor_busy,
         pins={k: v for k, v in store.pins(conn, session['id']).items() if k not in locked},
         locked=locked, previous=store.assignments(conn, session['id']),
-        favorites={e.id: favorites.get((e.subject_key, e.professor_key), set()) for e in exams})
+        favorites={e.id: favorites.get((e.subject_key, e.professor_key), set()) for e in exams},
+        shared={r['id']: len(set(r['faculties']) - {faculty}) for r in room_rows
+                if set(r['faculties']) - {faculty}})
     return problem
 
 
