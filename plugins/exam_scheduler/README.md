@@ -193,10 +193,8 @@ English headers are accepted too. The importer detects `;` vs `,` from the
 header row, rejects rows with extra unquoted columns, and decodes UTF-8
 (with or without BOM) with a Windows-1250 fallback. A file with any error is not
 imported. The same code (or subject + professor + groups/series) in two files
-is an error, and so is a second subject on one day for the same students
-(the series, or any of its groups), in the same file or against the session's
-other files: a series sits at most one exam a day (one subject split over
-several rows by groups is still one exam). **Re-import** a corrected file: exams with the same key keep their
+is an error. Two exams of one series on the same day are allowed (rare, but
+it happens); the planner puts them in different intervals. **Re-import** a corrected file: exams with the same key keep their
 pins; new ones are added; missing ones are removed (if pinned or confirmed,
 the secretary confirms first, and their bookings are released) and pruned from
 `last_run`. Surviving bookings sync subject/professor changes; if an updated

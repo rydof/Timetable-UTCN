@@ -2,8 +2,7 @@
 
 Example files as a head of series sends them, one file per series, for a
 three-week session from 25 January to 14 February 2027. As in a real session,
-each series sits one exam a day at most (the import refuses a second one),
-about every four or five days; the five exam days are 25 and 29 January and 3, 8 and 12 February. The demo
+each series sits one exam a day at most, about every four or five days; the five exam days are 25 and 29 January and 3, 8 and 12 February. The demo
 (`python -m plugins.exam_scheduler.demo`) offers each faculty its files with
 *Load demo files*; any of them can also be uploaded by hand on the Exams screen.
 

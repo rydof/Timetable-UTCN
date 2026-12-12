@@ -394,23 +394,16 @@ def test_missing_columns_and_json_input():
     assert not errors and rows[0]['groups'] == ['G1', 'G2']
 
 
-def test_a_series_sits_at_most_one_exam_a_day():
-    header = 'serie,disciplina,profesor,data,grupe,studenti\n'
-    clash = header + ('S1,Algebra,P,2027-01-25,,10\n'
-                      'S1,Fizica,Q,2027-01-25,G2,10\n'          # part of S1, same day: not allowed
-                      'S1,Chimie,R,2027-01-26,G1,10\n'
-                      'S1,Chimie,R,2027-01-26,G2,10\n'          # one subject split by groups: allowed
-                      'S2,Algebra,P,2027-01-25,,10\n')          # another series: allowed
-    by_file, errors = parse_files([{'filename': 'a.csv', 'content': clash}], *PERIOD)
-    assert not by_file and len(errors) == 1
-    assert errors[0]['row'] == 'row 3' and 'S1 already has Algebra on 25.01.2027' in errors[0]['message']
-    other = header + 'S1,Desen,T,2027-01-25,G1,10\n'
-    existing = [{'key': 'k', 'source_file': 'old.csv', 'subject': 'Algebra', 'series': 'S1',
-                 'groups': [], 'date': '2027-01-25'}]
-    _, errors = parse_files([{'filename': 'b.csv', 'content': other}], *PERIOD, existing)
-    assert 'S1 already has Algebra on 25.01.2027 (old.csv)' in errors[0]['message']
-    _, errors = parse_files([{'filename': 'old.csv', 'content': other}], *PERIOD, existing)
-    assert not errors                                           # old.csv is being replaced
+def test_a_series_may_sit_two_exams_on_one_day_in_different_intervals():
+    header = 'serie,disciplina,profesor,data,studenti\n'
+    content = header + 'S1,Algebra,P,2027-01-25,10\nS1,Fizica,Q,2027-01-25,10\n'
+    by_file, errors = parse_files([{'filename': 'a.csv', 'content': content}], *PERIOD)
+    assert not errors and len(by_file['a.csv']) == 2
+    units = exam_units([dict(r, id=i) for i, r in enumerate(by_file['a.csv'])])
+    exams = [exam(i + 1, subject=r['subject'], professor=r['professor'], groups=units[i])
+             for i, r in enumerate(by_file['a.csv'])]
+    slots = {s for s, _ in placed(solve(problem(exams, rooms(30, 30)))).values()}
+    assert len(slots) == 2
 
 
 def test_duplicate_code_across_files_is_an_error():

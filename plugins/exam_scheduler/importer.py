@@ -254,8 +254,7 @@ def parse_file(filename, content, date_from, date_to):
 
 def parse_files(files, date_from, date_to, existing=()):
     """Parse several files; duplicates across files (or with exams already
-    imported from another file) are errors, and so is a second subject for a
-    series on one day. Returns (rows_by_file, errors).
+    imported from another file) are errors. Returns (rows_by_file, errors).
 
     ``existing``: the session's exams (key, source_file, subject, series,
     groups, date); those of the files given here are replaced, not kept.
@@ -284,31 +283,7 @@ def parse_files(files, date_from, date_to, existing=()):
         errors.extend(file_errors)
         if not file_errors:
             rows_by_file[name] = rows
-    for error in _same_day_errors(kept, [r for rows in rows_by_file.values() for r in rows]):
-        errors.append(error)
-        rows_by_file.pop(error['file'], None)
     return rows_by_file, errors
-
-
-def _same_day_errors(kept, new):
-    """A series sits at most one exam a day: a second subject on the same day
-    for the same students (the series, or groups of it) is an error. One
-    subject split over several rows (halves of a series) is one exam."""
-    from .planner import exam_units
-    rows = [dict(r, id=i) for i, r in enumerate(kept + new)]
-    units = {i: set(u) for i, u in exam_units(rows).items()}
-    errors = []
-    for j in range(len(kept), len(rows)):
-        b = rows[j]
-        for a in rows[:j]:
-            if a['date'] == b['date'] and norm(a['subject']) != norm(b['subject']) and units[a['id']] & units[b['id']]:
-                where = f'{a["source_file"]}, {a["row"]}' if a.get('row') else a['source_file']
-                day = date.fromisoformat(b['date']).strftime('%d.%m.%Y')
-                errors.append({'file': b['source_file'], 'row': b['row'],
-                               'message': f'{b["series"]} already has {a["subject"]} on {day} ({where}). '
-                                          'A series sits at most one exam a day.'})
-                break
-    return errors
 
 
 def parse_period(value):
