@@ -12,8 +12,8 @@ five exam days are 25 and 29 January and 3, 8 and 12 February. The demo
 | `ac-cti-an2-seria-a.csv` | AC | CTI year 2, Romanian line, series A (groups 30221–30224) | 5 |
 | `ac-cti-an2-english.csv` | AC | Computer Science year 2, English line, series CTI2-E (groups 30421–30425) | 5 |
 | `ie-an2-inginerie-electrica.csv` | IE | Electrical Engineering year 2 (groups 1121–1125) | 5 |
-| `arh-an1.csv` | AU | Architecture year 1 (the year sits together), from 29 January | 4 |
-| `arh-an2.csv` | AU | Architecture year 2 | 5 |
+| `arh-an1.csv` | FAU | Architecture year 1 (the year sits together), from 29 January | 4 |
+| `arh-an2.csv` | FAU | Architecture year 2 | 5 |
 
 The AC files say `sectie;romana` and `sectie;engleza`: AC runs both lines,
 each with its own series. IE and Architecture have one line and leave it out.
@@ -44,9 +44,9 @@ Made up so that the scenarios below hold:
 ## Scenarios
 
 1. **Test set: 24 exams, 12 groups, 8 rooms, 5 exam days.**
-   - Load the files for AC, IE and AU, one faculty at a time; together they make 24 exams.
+   - Load the files for AC, IE and FAU, one faculty at a time; together they make 24 exams.
    - A series counts as the groups it lists where it splits, otherwise as one group. That gives 4 (CTI2-A) + 5 (IE2) + 1 (CTI2-E) + 1 + 1 (the two architecture years) = 12.
-2. **Full session.** Switch to AU and run.
+2. **Full session.** Switch to FAU and run.
    - All 9 exams are placed.
    - On Wednesday 3 February the two amphitheatres host studio reviews from 11:00. That leaves Geometrie descriptiva (75 students, year 1) and Mecanica structurilor (60 students, year 2) only the 08:00–11:00 interval.
    - With rooms of 60 and 80 seats, the 75 gets A3 (80) and the 60 gets A2 (60).

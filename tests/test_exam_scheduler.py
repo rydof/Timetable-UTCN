@@ -728,7 +728,7 @@ def test_deleting_a_session_releases_its_bookings(client):
 
 def test_a_new_database_lists_every_utcn_faculty(client):
     codes = [f['code'] for f in call(client, 'AC', '/config')[1]['faculties']]
-    assert codes == sorted(['AC', 'ARMM', 'AU', 'CONS', 'ETTI', 'IE', 'IIRMP', 'IMM', 'INST',
+    assert codes == sorted(['AC', 'ARMM', 'FAU', 'CONS', 'ETTI', 'IE', 'IIRMP', 'IMM', 'INST',
                             'ING', 'LIT', 'STI'])
 
 
@@ -748,6 +748,24 @@ def test_an_older_database_gains_the_missing_faculties_once(tmp_path):
     with db() as conn:
         store.ensure_schema(conn)
         assert 'LIT' not in {f['code'] for f in store.faculties(conn)}    # a deleted one stays deleted
+
+
+def test_architecture_code_au_becomes_fau_with_its_rooms_sessions_and_bookings(tmp_path):
+    db = samples.sqlite_db(tmp_path / 'au.db')
+    with db() as conn:
+        samples.DEMO.seed(conn)
+        conn.execute("UPDATE exam_faculties SET code = 'AU' WHERE code = 'FAU'")
+        conn.execute("UPDATE exam_faculty_rooms SET faculty_code = 'AU' WHERE faculty_code = 'FAU'")
+        conn.execute("INSERT INTO exam_sessions (faculty_code, date_from, date_to, created_at) VALUES ('AU', '2027-01-25', '2027-02-14', 'x')")
+        conn.execute("INSERT INTO exam_favorites VALUES ('AU', 'a', 'b', 1)")
+        conn.execute("UPDATE exam_settings SET value = '5' WHERE key = 'schema_version'")
+    with db() as conn:
+        store.ensure_schema(conn)
+        assert 'AU' not in {f['code'] for f in store.faculties(conn)}
+        assert {f['code']: f['name'] for f in store.faculties(conn)}['FAU'] == 'Architecture and Urban Planning'
+        for table in ('exam_faculty_rooms', 'exam_sessions', 'exam_favorites'):
+            codes = {r[0] for r in conn.execute(f'SELECT faculty_code FROM {table}')}
+            assert 'AU' not in codes and 'FAU' in codes, table
 
 
 def test_a_faculty_can_be_deleted_only_without_sessions(client):
@@ -809,7 +827,7 @@ def demo_session(client, faculty):
 
 def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
     exams = []
-    for faculty in ('AC', 'IE', 'AU'):
+    for faculty in ('AC', 'IE', 'FAU'):
         exams += call(demo_client, faculty, f'/sessions/{demo_session(demo_client, faculty)}')[1]['exams']
     rooms = call(demo_client, 'AC', '/rooms')[1]['rooms']
     # An exam is a subject of a series; two of them sit in two parts (26 rows).
@@ -828,8 +846,8 @@ def test_demo_set_is_24_exams_12_groups_8_rooms_5_days(demo_client):
 
 
 def test_demo_two_exams_in_the_same_interval_get_the_60_and_80_seat_rooms(demo_client):
-    sid = demo_session(demo_client, 'AU')
-    data = call(demo_client, 'AU', f'/sessions/{sid}/run', {})[1]
+    sid = demo_session(demo_client, 'FAU')
+    data = call(demo_client, 'FAU', f'/sessions/{sid}/run', {})[1]
     assert data['run']['stats']['scheduled'] == 9 and not data['run']['unscheduled']
     rooms = {r['id']: r for r in data['detail']['rooms']}
     day = {e['students']: e['assignment'] for e in data['detail']['exams'] if e['date'] == '2027-02-03'}
@@ -839,7 +857,7 @@ def test_demo_two_exams_in_the_same_interval_get_the_60_and_80_seat_rooms(demo_c
 
 def test_demo_exactly_one_exam_fits_no_room_and_says_why(demo_client):
     unscheduled = []
-    for faculty in ('AC', 'IE', 'AU'):
+    for faculty in ('AC', 'IE', 'FAU'):
         sid = demo_session(demo_client, faculty)
         unscheduled += call(demo_client, faculty, f'/sessions/{sid}/run', {})[1]['run']['unscheduled']
     [only] = unscheduled

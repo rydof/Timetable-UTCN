@@ -12,7 +12,7 @@ from datetime import date, datetime, timezone
 
 from .model import DEFAULT_SLOTS, norm, room_display, slot_minutes, sub_slots_for
 
-SCHEMA_VERSION = '5'
+SCHEMA_VERSION = '6'
 
 # The twelve faculties of UTCN: nine in Cluj-Napoca, three at the North
 # University Centre in Baia Mare. Codes follow the faculties' own sites
@@ -20,7 +20,7 @@ SCHEMA_VERSION = '5'
 DEFAULT_FACULTIES = (
     ('AC', 'Automation and Computer Science'),
     ('ARMM', 'Automotive, Mechatronics and Mechanical Engineering'),
-    ('AU', 'Architecture and Urban Planning'),
+    ('FAU', 'Architecture and Urban Planning'),
     ('CONS', 'Civil Engineering'),
     ('ETTI', 'Electronics, Telecommunications and Information Technology'),
     ('IE', 'Electrical Engineering'),
@@ -129,7 +129,19 @@ def ensure_schema(conn):
         # add the missing ones once; names already there are kept, and a
         # faculty deleted later is not brought back by a later start.
         conn.executemany('INSERT OR IGNORE INTO exam_faculties (code, name) VALUES (?, ?)', DEFAULT_FACULTIES)
+    if 4 <= old < 6:
+        _rename_faculty(conn, 'AU', 'FAU')   # Architecture's own short name (fau.utcluj.ro)
     conn.execute("INSERT OR REPLACE INTO exam_settings (key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+
+
+def _rename_faculty(conn, old, new):
+    """Give a faculty another code everywhere it is stored; nothing happens
+    if ``old`` is gone or ``new`` is already taken."""
+    if not faculty_exists(conn, old) or faculty_exists(conn, new):
+        return
+    conn.execute('UPDATE exam_faculties SET code = ? WHERE code = ?', (new, old))
+    for table in ('exam_faculty_rooms', 'exam_sessions', 'exam_favorites', 'exam_bookings'):
+        conn.execute(f'UPDATE {table} SET faculty_code = ? WHERE faculty_code = ?', (new, old))
 
 
 def _link_sessions_to_periods(conn):

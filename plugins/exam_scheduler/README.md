@@ -218,7 +218,7 @@ python -m plugins.exam_scheduler.demo --fresh  # start over from the sample data
 
 The database is `data/exam-demo.db`, kept between restarts (rooms, faculties,
 favourites, sessions). The first start fills it with eight real UTCN rooms for
-AC, IE and Architecture (AU), P03 and the Instalatii aula shared by AC and IE,
+AC, IE and Architecture (FAU), P03 and the Instalatii aula shared by AC and IE,
 a simulated Timetable (amphitheatres A2 and A3 busy on 3 February from 11:00)
 and five series files built from real AC (Romanian and English lines), IE and
 FAU timetables (Session → "Load

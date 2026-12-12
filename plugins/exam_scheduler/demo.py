@@ -6,7 +6,7 @@
 Runs on any OS (the full application needs Linux for its file locks). It
 keeps its database in data/exam-demo.db, so rooms, faculties, favourites and
 sessions survive a restart; the first start fills it with eight rooms of AC,
-IE and Architecture (AU), two of them shared by AC and IE (see
+IE and Architecture (FAU), two of them shared by AC and IE (see
 demo_files/README.md for the scenarios). ``--fresh`` starts over from that sample state. The
 timetable is simulated and the sample series files can be imported. There is
 no login, so bind it to localhost only. The other tabs show empty data.
