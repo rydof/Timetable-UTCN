@@ -4130,6 +4130,10 @@ def departures_json():
     })
 
 
+from plugins import init_plugins
+init_plugins(app, get_db_connection, require_admin)
+
+
 if __name__ == "__main__":
     # Periodic fetcher is already started at module import level
     # (see start_periodic_fetcher_if_needed call above)

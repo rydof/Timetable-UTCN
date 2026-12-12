@@ -92,6 +92,7 @@ RUN useradd --create-home --shell /bin/bash appuser
 COPY app.py timetable.py ./
 COPY templates/ templates/
 COPY tools/ tools/
+COPY plugins/ plugins/
 COPY config/ config/
 # Keep a pristine copy of the shipped config OUTSIDE the /app/config volume
 # mount. Named volumes shadow the image's /app/config forever after the first

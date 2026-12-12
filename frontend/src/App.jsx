@@ -5,6 +5,12 @@ import logoLight from './assets/utcn-logo-light.svg'
 import Schedule from './Schedule'
 import Departures from './Departures'
 import TvBoard from './TvBoard'
+import {
+  PluginProvider,
+  PluginNavTabs,
+  PluginActiveTab,
+  PluginSlot
+} from './plugins/PluginContext'
 
 function readTvParam() {
   try {
@@ -150,9 +156,10 @@ export default function App() {
   }
 
   return (
-    <div
-      className={'app ' + (tab === 'schedule' ? 'timetable-app' : 'live-app')}
-    >
+    <PluginProvider>
+      <div
+        className={'app ' + (tab === 'schedule' ? 'timetable-app' : 'live-app')}
+      >
       <a href="#main-content" className="skip-link">
         Skip to timetable
       </a>
@@ -193,6 +200,7 @@ export default function App() {
             >
               <Icon name="clock" size={16} /> Live
             </button>
+            <PluginNavTabs activeTab={tab} onSelectTab={setTab} />
             <button
               onClick={enterTv}
               className="nav-btn"
@@ -210,16 +218,20 @@ export default function App() {
             >
               <Icon name="moon" size={17} />
             </button>
+            <PluginSlot name="header-actions" />
           </nav>
           <HeaderClock />
         </div>
       </header>
 
       <main className="main" id="main-content">
+        <PluginSlot name="main-top" />
         <div className="schedule-container" hidden={tab !== 'schedule'}>
           <Schedule />
         </div>
         {tab === 'departures' && <Departures />}
+        <PluginActiveTab activeTab={tab} onFallback={setTab} />
+        <PluginSlot name="main-bottom" />
       </main>
 
       <footer className="footer">
@@ -235,7 +247,9 @@ export default function App() {
             User Guide
           </a>
         </p>
+        <PluginSlot name="footer" />
       </footer>
     </div>
+    </PluginProvider>
   )
 }

@@ -15,6 +15,8 @@ export default defineConfig({
       '/calendars.json': backendTarget,
       '/generate_events': backendTarget,
       '/generate_status': backendTarget,
+      '/api/plugins': backendTarget,
+      '/admin/api/plugins': backendTarget,
     }
   },
   build: {
