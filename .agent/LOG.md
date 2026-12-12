@@ -45,3 +45,9 @@ did: Fixed load_campus_rooms AIRI-only truncation (loads all buildings), added f
 files: plugins/installed/exam_scheduler/*, frontend/src/plugins/installed/exam_scheduler/*, tests/test_exam_scheduler_*.py, frontend/src/__tests__/exam-scheduler.test.jsx
 tests: .venv/bin/pytest -q → 196 passed; vitest exam-scheduler+plugins+admin-workspace → 13 passed; vite build → ok
 next: Pushed to origin/feat/exam-scheduler; Flask & Vite daemons running
+
+## 2026-12-12 14:07 | Gemini 4 Carbon (Medium) | Update Plugin Documentation
+did: Expanded plugins/installed/exam_scheduler/README.md with complete v2 solver rules, faculty-room access docs, JSON/CSV schemas, REST API contract, and demo walkthroughs
+files: plugins/installed/exam_scheduler/README.md, .agent/LOG.md
+tests: not re-run (documentation-only update)
+next: Pushed to origin/feat/exam-scheduler
