@@ -5,6 +5,7 @@ import SessionBar from './SessionBar'
 import StatusBadge from './StatusBadge'
 import { href } from './examApi'
 import {
+  SECTION_NAMES,
   choiceText,
   examStatus,
   examsByDay,
@@ -148,6 +149,7 @@ const GUIDE = [
   ['studenti', true, 'How many students sit the exam.'],
   ['grupe', false, 'Empty when the whole series sits it; "30221, 30222" when only some groups do.'],
   ['serie, specializare, an', false, 'Once, above the table (see the example). Without "serie", the file name is the series.'],
+  ['sectie', false, 'Above the table too, only at a faculty with a Romanian and an English line: romana or engleza. Each line has its own series.'],
   ['durata', false, 'Minutes; empty means 180 (one interval).'],
   ['spatiere', false, 'Empty seats between students: empty or 0, 1 or 2.']
 ]
@@ -584,6 +586,7 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
                         <strong>{exam.subject}</strong>
                         <span className="ep-sub">
                           {exam.professor}
+                          {exam.section ? ` · ${SECTION_NAMES[exam.section] || exam.section} section` : ''}
                           {exam.specialization ? ` · ${exam.specialization}` : ''}
                           {exam.year ? ` · year ${exam.year}` : ''}
                         </span>

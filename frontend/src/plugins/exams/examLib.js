@@ -279,6 +279,9 @@ export function statusCounts(exams) {
 }
 
 // Values for a filter menu, in natural order (the missing value last).
+// A faculty's teaching lines ("sectie" in the file).
+export const SECTION_NAMES = { RO: 'Romanian', EN: 'English' }
+
 export function filterOptions(values, missing) {
   const set = new Set(values)
   const list = [...set].filter((v) => v !== missing).sort(natural)

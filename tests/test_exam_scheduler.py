@@ -406,6 +406,27 @@ def test_a_series_may_sit_two_exams_on_one_day_in_different_intervals():
     assert len(slots) == 2
 
 
+def test_the_section_is_read_from_the_zone_and_named_in_the_default_series():
+    rows, errors = parse_file('x.csv', 'specializare;CTI\nan;2\nsectie;engleza\n\n'
+                                       'disciplina;profesor;data;studenti\nAlgorithms;R. Potolea;25.01.2027;60\n', *PERIOD)
+    assert not errors and rows[0]['section'] == 'EN' and rows[0]['series'] == 'CTI 2 EN'
+    rows, _ = parse_file('y.csv', 'serie;CTI2-A\nsectie;Română\n\ndisciplina;profesor;data;studenti\n'
+                                  'Algoritmi;R. Portase;25.01.2027;78\n', *PERIOD)
+    assert rows[0]['section'] == 'RO' and rows[0]['series'] == 'CTI2-A'
+    rows, _ = parse_file('z.csv', 'disciplina;profesor;data;studenti\nA;B;25.01.2027;10\n', *PERIOD)
+    assert rows[0]['section'] is None
+    _, errors = parse_file('w.csv', 'sectie;germana\n\ndisciplina;profesor;data;studenti\nA;B;25.01.2027;10\n', *PERIOD)
+    assert '"sectie" is romana (RO) or engleza (EN)' in errors[0]['message']
+
+
+def test_one_series_name_cannot_belong_to_two_sections():
+    ro = 'serie;CTI2-A\nsectie;RO\n\ndisciplina;profesor;data;studenti\nAlgoritmi;R. Portase;25.01.2027;78\n'
+    en = 'serie;CTI2-A\nsectie;EN\n\ndisciplina;profesor;data;studenti\nAlgorithms;R. Potolea;26.01.2027;60\n'
+    by_file, errors = parse_files([{'filename': 'ro.csv', 'content': ro}, {'filename': 'en.csv', 'content': en}], *PERIOD)
+    assert 'ro.csv' in by_file and 'en.csv' not in by_file
+    assert 'Series CTI2-A is already in the Romanian section (ro.csv)' in errors[0]['message']
+
+
 def test_duplicate_code_across_files_is_an_error():
     header = 'cod,disciplina,profesor,data,grupe,studenti\n'
     files = [{'filename': 'a.csv', 'content': header + 'X1,A,P,2027-01-25,G1,10\n'},
@@ -470,6 +491,23 @@ def test_problem_counts_the_other_faculties_that_list_each_room(tmp_path):
         session = {'id': 0, 'faculty_code': 'AC', 'date_from': '2027-01-25', 'date_to': '2027-01-29'}
         p = build_problem(conn, session, FIXTURE.inventory(), {})
     assert a not in p.shared and p.shared[b] == 1 and p.shared[c] == 2
+
+
+def test_overview_shows_and_filters_the_section(client):
+    sid = call(client, 'AC', '/sessions', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['session']['id']
+    files = [{'filename': 'en.csv', 'content': 'serie;CTI2-E\nsectie;engleza\n\ndisciplina;profesor;data;studenti\n'
+                                              'Algorithms;R. Potolea;25.01.2027;40\n'},
+             {'filename': 'ro.csv', 'content': 'serie;CTI2-A\n\ndisciplina;profesor;data;studenti\n'
+                                              'Algoritmi;R. Portase;26.01.2027;40\n'}]
+    assert call(client, 'AC', f'/sessions/{sid}/import', {'files': files})[0] == 200
+    exams = call(client, 'AC', '/overview')[1]['exams']
+    assert {e['series']: e['section'] for e in exams} == {'CTI2-E': 'EN', 'CTI2-A': None}
+    assert [e['series'] for e in call(client, 'AC', '/overview?section=EN')[1]['exams']] == ['CTI2-E']
+    assert [e['series'] for e in call(client, 'AC', '/overview?section=-')[1]['exams']] == ['CTI2-A']
+    rows = read_csv(client.get(B + '/overview.csv?section=EN'))
+    assert rows[0][2] == 'sectie' and rows[1][2] == 'EN'
+    rows = read_csv(client.get(f'{B}/sessions/{sid}/export.csv?faculty=AC'))
+    assert 'sectie' in rows[0]
 
 
 def test_routes_require_admin_csrf_and_the_right_faculty(tmp_path, client):
@@ -856,8 +894,8 @@ def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
     text = response.get_data(as_text=True)
     assert response.status_code == 200 and 'all-exams-AC' in response.headers['Content-Disposition']
     header, first = read_csv(response)[:2]
-    assert header[:7] == ['facultate', 'serie', 'specializare', 'an', 'data', 'interval', 'sala']
-    assert first[:2] == ['AC', 'CTI2-A'] and first[4] == '2027-01-25' and 'not planned yet' in first
+    assert header[:8] == ['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala']
+    assert first[:2] == ['AC', 'CTI2-A'] and first[5] == '2027-01-25' and 'not planned yet' in first
 
 
 def test_overview_filters_by_series_specialization_and_status_like_the_screen(client):

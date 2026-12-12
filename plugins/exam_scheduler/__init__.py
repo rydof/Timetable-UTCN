@@ -655,9 +655,9 @@ def export(session_id):
         status = _status(exam, reasons)
         rows.append([exam['date'], (place.get('sub_slot') or place['slot']) if place else '', short_room_name(room) if room else '',
                      room.get('building') or '', exam['subject'], exam['professor'], exam.get('series') or '',
-                     groups_text(exam['groups']), exam['students'], exam['spacing'], STATUS_TEXT[status],
+                     exam.get('section') or '', groups_text(exam['groups']), exam['students'], exam['spacing'], STATUS_TEXT[status],
                      reasons.get(exam['id'], '') if status == 'unscheduled' else ''])
-    return _csv_response(['data', 'interval', 'sala', 'cladire', 'disciplina', 'profesor', 'serie', 'grupe',
+    return _csv_response(['data', 'interval', 'sala', 'cladire', 'disciplina', 'profesor', 'serie', 'sectie', 'grupe',
                           'studenti', 'spatiere', 'status', 'motiv'], rows,
                          f'exams-{session["faculty_code"]}-{session["date_from"]}.csv')
 
@@ -686,7 +686,8 @@ def _overview_exams(conn):
                                  specialization=(request.args.get('spec') or '').strip() or None,
                                  status=status if status in store.OVERVIEW_STATUSES else None,
                                  query=request.args.get('q'),
-                                 year=(request.args.get('year') or '').strip() or None)
+                                 year=(request.args.get('year') or '').strip() or None,
+                                 section=(request.args.get('section') or '').strip() or None)
 
 
 @blueprint.get('/overview')
@@ -703,14 +704,14 @@ def overview_csv():
     start, _, code = _overview_args()
     with _db() as conn:
         exams = _overview_exams(conn)
-    rows = [[exam['faculty_code'], exam['series'], exam['specialization'] or '', exam['year'] or '',
+    rows = [[exam['faculty_code'], exam['series'], exam['section'] or '', exam['specialization'] or '', exam['year'] or '',
              exam['date'], exam.get('sub_slot') or exam['slot'] or '',
              short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
              exam['building'] or '', exam['subject'], exam['professor'], groups_text(exam['groups']),
              exam['students'], STATUS_TEXT[exam['status']], exam['reason'] or '']
             for exam in exams]
     name = 'all-exams' + (f'-{code}' if code else '') + (f'-{start}' if start else '') + '.csv'
-    return _csv_response(['facultate', 'serie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
+    return _csv_response(['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
                           'disciplina', 'profesor', 'grupe', 'studenti', 'status', 'motiv'], rows, name)
 
 

@@ -170,7 +170,7 @@ Algoritmi;A. Popescu;25.01.2027;78;;;
 Programare orientata pe obiecte;M. Ionescu;26.01.2027;52;30221, 30222;120;1
 ```
 
-A `serie`, `specializare` or `an` column in the table, where filled in, wins
+A `serie`, `specializare`, `an` or `sectie` column in the table, where filled in, wins
 for its row. Anything else above the table is an error naming the line.
 JSON: `{"serie": "CTI2-A", "exams": [...]}`. The template
 (`GET /template.csv`), the example files in `demo_files/` and the "What goes
@@ -185,6 +185,7 @@ in the file?" guide on the Exams screen all show this layout.
 | `grupe` | no | **empty = the whole series** (the usual case). Fill it only when the series is split: the groups that sit this half (`30221, 30222`); `;` and `\|` are accepted too |
 | `serie` | no | in the zone above the table; default `specializare` + `an`, else the file name |
 | `specializare`, `an` | no | in the zone above the table; shown on All exams |
+| `sectie` | no | in the zone above the table, only at a faculty with a Romanian and an English line: `romana`/`RO` or `engleza`/`EN`. Each line has its own series (one series name cannot be in both); without `serie` the default name ends with the section (`CTI 2 EN`). Shown next to the series, filtered by on All exams, and exported as `sectie` |
 | `durata` | no | minutes, default 180, at most 180 |
 | `spatiere` | no | empty seats between students: 0 (side by side, default), 1 or 2. Seats needed = students × (spatiere + 1) |
 | `cod` | no | stable id; without it the key is subject + professor + groups (or series, for a whole-series exam); changing them then makes it a new exam |

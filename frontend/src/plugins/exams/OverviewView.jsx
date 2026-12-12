@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { href } from './examApi'
 import StatusBadge from './StatusBadge'
 import {
+  SECTION_NAMES,
   STATUS_HELP,
   STATUS_SHORT,
   filterOptions,
@@ -29,6 +30,9 @@ const specText = (value) => (value === NO_SPEC ? 'No specialization given' : val
 const NO_YEAR = '-' // the server's token for "no year given"
 const yearOf = (exam) => (exam.year ? String(exam.year).trim() : '') || NO_YEAR
 const yearText = (value) => (value === NO_YEAR ? 'No year given' : `Year ${value}`)
+const NO_SECTION = '-' // the server's token for "no section given"
+const sectionOf = (exam) => exam.section || NO_SECTION
+const sectionText = (value) => (value === NO_SECTION ? 'No section given' : SECTION_NAMES[value] || value)
 
 // The period menu: from today on, all dates, or a session of the university
 // ("p:3", shared by every faculty: choosing it shows every faculty's exams
@@ -60,7 +64,14 @@ function SeriesTable({ series }) {
   // A series may mix specializations or years: list each one once.
   const specs = [...new Set(series.exams.map((e) => e.specialization).filter(Boolean))]
   const years = [...new Set(series.exams.map((e) => e.year).filter(Boolean))]
-  const meta = [specs.join(', '), years.length ? `year ${years.join(', ')}` : ''].filter(Boolean).join(' · ')
+  const sections = [...new Set(series.exams.map((e) => e.section).filter(Boolean))]
+  const meta = [
+    sections.map((s) => `${SECTION_NAMES[s] || s} section`).join(', '),
+    specs.join(', '),
+    years.length ? `year ${years.join(', ')}` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className="ep-series">
       <h4>
@@ -141,6 +152,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [onlyFaculty, setOnlyFaculty] = useState('')
+  const [section, setSection] = useState('')
   const [spec, setSpec] = useState('')
   const [year, setYear] = useState('')
   const [seriesFilter, setSeriesFilter] = useState('')
@@ -181,7 +193,11 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   const exams = data?.exams || []
   // Each menu offers what the menus before it leave: faculty, then
   // specialization, then series. A choice no longer offered counts as "all".
-  const inFaculty = exams.filter((e) => !onlyFaculty || e.faculty_code === onlyFaculty)
+  const inFacultyAll = exams.filter((e) => !onlyFaculty || e.faculty_code === onlyFaculty)
+  // Only faculties with a Romanian and an English line give their series a section.
+  const sectionOptions = inFacultyAll.some((e) => e.section) ? filterOptions(inFacultyAll.map(sectionOf), NO_SECTION) : []
+  const sectionValue = sectionOptions.includes(section) ? section : ''
+  const inFaculty = inFacultyAll.filter((e) => !sectionValue || sectionOf(e) === sectionValue)
   const specOptions = filterOptions(inFaculty.map(specOf), NO_SPEC)
   const specValue = specOptions.includes(spec) ? spec : ''
   const inSpecOnly = inFaculty.filter((e) => !specValue || specOf(e) === specValue)
@@ -217,16 +233,18 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
   // The file holds exactly what the screen shows.
   const exportQs = new URLSearchParams(qs)
   if (onlyFaculty) exportQs.set('only', onlyFaculty)
+  if (sectionValue) exportQs.set('section', sectionValue)
   if (specValue) exportQs.set('spec', specValue)
   if (yearValue) exportQs.set('year', yearValue)
   if (seriesValue) exportQs.set('series', seriesValue)
   if (status) exportQs.set('status', status)
   if (query.trim()) exportQs.set('q', query.trim())
-  const filtered = Boolean(onlyFaculty || specValue || yearValue || seriesValue || status || query.trim())
+  const filtered = Boolean(onlyFaculty || sectionValue || specValue || yearValue || seriesValue || status || query.trim())
   const clearFilters = () => {
     setQuery('')
     setStatus('')
     setOnlyFaculty('')
+    setSection('')
     setSpec('')
     setYear('')
     setSeriesFilter('')
@@ -284,6 +302,19 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
               )}
             </select>
           </label>
+          {sectionOptions.length > 0 && (
+            <label className="ep-field">
+              <span>Section</span>
+              <select value={sectionValue} onChange={(e) => setSection(e.target.value)} aria-label="Section filter">
+                <option value="">All sections</option>
+                {sectionOptions.map((v) => (
+                  <option key={v} value={v}>
+                    {sectionText(v)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="ep-field">
             <span>Specialization</span>
             <select
@@ -409,6 +440,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
       <p className="ep-print-only ep-print-title">
         All exams · {periodName}
         {onlyFaculty ? ` · ${onlyFaculty}` : ''}
+        {sectionValue ? ` · ${sectionText(sectionValue)}` : ''}
         {specValue ? ` · ${specText(specValue)}` : ''}
         {yearValue ? ` · ${yearText(yearValue)}` : ''}
         {seriesValue ? ` · ${seriesValue === NO_SERIES ? 'no series' : `series ${seriesValue}`}` : ''}

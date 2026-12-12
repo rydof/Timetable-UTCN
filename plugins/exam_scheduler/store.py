@@ -12,7 +12,7 @@ from datetime import date, datetime, timezone
 
 from .model import DEFAULT_SLOTS, norm, room_display, slot_minutes, sub_slots_for
 
-SCHEMA_VERSION = '4'
+SCHEMA_VERSION = '5'
 
 # The twelve faculties of UTCN: nine in Cluj-Napoca, three at the North
 # University Centre in Baia Mare. Codes follow the faculties' own sites
@@ -57,7 +57,7 @@ SCHEMA = (
         id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, key TEXT NOT NULL, code TEXT,
         subject TEXT NOT NULL, professor TEXT NOT NULL, series TEXT, groups_json TEXT NOT NULL,
         students INTEGER NOT NULL, duration INTEGER NOT NULL, spacing INTEGER NOT NULL,
-        date TEXT NOT NULL, specialization TEXT, year TEXT, source_file TEXT NOT NULL,
+        date TEXT NOT NULL, specialization TEXT, year TEXT, source_file TEXT NOT NULL, section TEXT,
         UNIQUE (session_id, key))""",
     """CREATE TABLE IF NOT EXISTS exam_pins (
         exam_id INTEGER PRIMARY KEY, slot TEXT, room_id INTEGER,
@@ -117,7 +117,8 @@ def ensure_schema(conn):
     for table, column, ddl in (('exam_exams', 'series', 'series TEXT'),
                                ('exam_rooms', 'blocked', 'blocked INTEGER NOT NULL DEFAULT 0'),
                                ('exam_sessions', 'name', 'name TEXT'),
-                               ('exam_sessions', 'period_id', 'period_id INTEGER')):
+                               ('exam_sessions', 'period_id', 'period_id INTEGER'),
+                               ('exam_exams', 'section', 'section TEXT')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {ddl}')
     _link_sessions_to_periods(conn)
@@ -575,20 +576,20 @@ def apply_import(conn, session_id, rows_by_file):
         for row in rows:
             values = (row['code'], row['subject'], row['professor'], row.get('series'), json.dumps(row['groups']),
                       row['students'], row['duration'], row['spacing'], row['date'],
-                      row['specialization'], row['year'], row['source_file'])
+                      row['specialization'], row['year'], row['source_file'], row.get('section'))
             existing = conn.execute('SELECT id FROM exam_exams WHERE session_id = ? AND key = ?',
                                     (session_id, row['key'])).fetchone()
             if existing:
                 conn.execute("""UPDATE exam_exams SET code = ?, subject = ?, professor = ?, series = ?, groups_json = ?,
                                 students = ?, duration = ?, spacing = ?, date = ?, specialization = ?,
-                                year = ?, source_file = ? WHERE id = ?""", values + (existing['id'],))
+                                year = ?, source_file = ?, section = ? WHERE id = ?""", values + (existing['id'],))
                 if existing['id'] not in moved_ids:
                     conn.execute('UPDATE exam_bookings SET professor_norm = ?, subject = ? WHERE exam_id = ?',
                                  (norm(row['professor']), row['subject'], existing['id']))
             else:
                 conn.execute("""INSERT INTO exam_exams (code, subject, professor, series, groups_json, students,
-                                duration, spacing, date, specialization, year, source_file, session_id, key)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                duration, spacing, date, specialization, year, source_file, section, session_id, key)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                              values + (session_id, row['key']))
     _sync_last_run(conn, session_id)
     return plan
@@ -684,7 +685,7 @@ def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None):
     it; ``reason`` says why) or not_planned (no run since it was imported).
     """
     query = """SELECT e.id, e.subject, e.professor, e.series, e.groups_json, e.students, e.spacing,
-                      e.duration, e.date, e.specialization, e.year, s.faculty_code, s.id AS session_id,
+                      e.duration, e.date, e.specialization, e.year, e.section, s.faculty_code, s.id AS session_id,
                       (SELECT name FROM exam_periods WHERE id = s.period_id) AS session_name,
                       s.period_id,
                       s.last_run, b.slot AS b_slot, b.room_id AS b_room, a.slot AS a_slot, a.room_id AS a_room
@@ -729,6 +730,7 @@ def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None):
             'groups': json.loads(row['groups_json']), 'students': row['students'],
             'spacing': row['spacing'], 'duration': row['duration'], 'date': row['date'],
             'specialization': (row['specialization'] or '').strip() or None, 'year': row['year'],
+            'section': row['section'],
             'status': status, 'slot': slot, 'room_id': room_id,
             'room': (room.get('label') or room.get('name')) if room else None,
             'room_name': room.get('name'), 'building': room.get('building'),
@@ -749,7 +751,7 @@ NO_SPECIALIZATION = '-'
 OVERVIEW_STATUSES = ('confirmed', 'planned', 'unscheduled', 'not_planned')
 
 
-def filter_overview(exams, series=None, specialization=None, status=None, query=None, year=None):
+def filter_overview(exams, series=None, specialization=None, status=None, query=None, year=None, section=None):
     """The overview narrowed like the screen: series and specialization are
     matched ignoring case and accents ('-' = no specialization given); every
     word of ``query`` must appear in the subject, professor, series, groups,
@@ -764,6 +766,9 @@ def filter_overview(exams, series=None, specialization=None, status=None, query=
     if specialization:
         want = None if specialization == NO_SPECIALIZATION else norm(specialization)
         result = [e for e in result if (norm(e['specialization']) if e['specialization'] else None) == want]
+    if section:                    # 'RO', 'EN' or '-' = no section given
+        want = None if section == NO_SPECIALIZATION else section.upper()
+        result = [e for e in result if e['section'] == want]
     if year:                       # '-' = no year given
         want = None if year == NO_SPECIALIZATION else norm(year)
         result = [e for e in result if (norm(e['year']) if str(e['year'] or '').strip() else None) == want]

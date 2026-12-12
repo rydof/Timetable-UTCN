@@ -508,6 +508,39 @@ describe('all exams: specialization and series filters', () => {
     expect(filterOptions(['CTI10-A', '(no series)', 'CTI2-B', 'CTI2-B'], '(no series)')).toEqual(['CTI2-B', 'CTI10-A', '(no series)'])
   })
 
+  it('narrows by section when a faculty has a Romanian and an English line', async () => {
+    const list = [
+      overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { section: 'RO' }),
+      overviewExam(2, 'AC', 'CTI2-E', '2027-01-26', '08:00-11:00', { section: 'EN' }),
+      overviewExam(3, 'IE', 'IE2', '2027-01-25', '08:00-11:00')
+    ]
+    vi.stubGlobal('fetch', server({
+      'GET /overview': () => respond(200, { exams: list, sessions: [], faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: [] })
+    }))
+    localStorage.setItem('utcn-exam-view', 'overview')
+    render(<ExamsApp />)
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText('Series CTI2-E')
+    expect(screen.getAllByText(/English section/).length).toBeGreaterThan(0)
+    const sections = () => [...screen.getByLabelText('Section filter').options].map((o) => o.textContent)
+    expect(sections()).toEqual(['All sections', 'English', 'Romanian', 'No section given'])
+    fireEvent.change(screen.getByLabelText('Section filter'), { target: { value: 'EN' } })
+    expect(screen.queryByText('Series CTI2-A')).toBeNull()
+    expect(screen.queryByText('Series IE2')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')).toContain('section=EN')
+  })
+
+  it('shows no section menu when no faculty has sections', async () => {
+    vi.stubGlobal('fetch', server({
+      'GET /overview': () => respond(200, { exams: [overviewExam(1, 'IE', 'IE2', '2027-01-25', null)], sessions: [], faculties: [], slots: [] })
+    }))
+    localStorage.setItem('utcn-exam-view', 'overview')
+    render(<ExamsApp />)
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText('Series IE2')
+    expect(screen.queryByLabelText('Section filter')).toBeNull()
+  })
+
   it('narrows by specialization, then series, and exports what is shown', async () => {
     const list = [
       overviewExam(1, 'AC', 'CTI2-A', '2027-01-25', '08:00-11:00', { specialization: 'CTI', year: '2' }),

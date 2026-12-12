@@ -45,6 +45,7 @@ COLUMNS = {
     'spacing': ('spatiere', 'spacing'),
     'specialization': ('specializare', 'specialization'),
     'year': ('an', 'year', 'anul'),
+    'section': ('sectie', 'sectia', 'section', 'linia', 'linie', 'limba', 'language'),
     'code': ('cod', 'code'),
 }
 REQUIRED = ('subject', 'professor', 'date', 'students')
@@ -63,7 +64,20 @@ TEMPLATE = (
     'Baze de date;V. Marin;27.01.2027;75;;;\r\n'
 )
 # What the zone above the table may hold: the same for every exam of the file.
-FILE_FIELDS = ('series', 'specialization', 'year')
+FILE_FIELDS = ('series', 'specialization', 'year', 'section')
+# The teaching language of a faculty's section ("linia de studiu"): a faculty
+# with Romanian and English lines runs separate series in each.
+SECTIONS = {'RO': 'Romanian', 'EN': 'English'}
+_SECTION_NAMES = {'ro': 'RO', 'romana': 'RO', 'romanian': 'RO', 'roman': 'RO',
+                  'en': 'EN', 'engleza': 'EN', 'english': 'EN', 'eng': 'EN'}
+
+
+def parse_section(value):
+    """'RO', 'EN', None (not given), or False (not a known section)."""
+    text = norm(value)
+    if not text:
+        return None
+    return _SECTION_NAMES.get(text, False)
 _GROUP_SPLIT = re.compile(r'[|,;]')
 
 
@@ -99,11 +113,12 @@ def exam_key(code, subject, professor, groups, series=''):
     return 'auto:' + '|'.join([norm(subject), norm(professor), who])
 
 
-def series_name(series, specialization, year, filename):
-    """The series of a row: the "serie" column, else specialization + year, else the file."""
+def series_name(series, specialization, year, filename, section=None):
+    """The series of a row: the "serie" column, else specialization + year
+    (+ section, so a Romanian and an English line never merge), else the file."""
     if str(series or '').strip():
         return str(series).strip()
-    parts = [str(v).strip() for v in (specialization, year) if str(v or '').strip()]
+    parts = [str(v).strip() for v in (specialization, year, section) if str(v or '').strip()]
     if parts:
         return ' '.join(parts)
     return re.sub(r'\.(csv|json)$', '', filename, flags=re.I)
@@ -174,7 +189,7 @@ def _records(filename, content, errors, info=None):
                 info[field] = filled[1]
         else:
             errors.append({'file': filename, 'row': f'row {number}',
-                           'message': 'Above the table only "serie", "specializare" and "an" may be '
+                           'message': 'Above the table only "serie", "specializare", "an" and "sectie" may be '
                                       'written, one per line with its value next to it (e.g. serie;CTI2-A).'})
     if errors:
         return []
@@ -235,19 +250,23 @@ def parse_file(filename, content, date_from, date_to):
         duration = MAX_DURATION if raw['duration'] in (None, '') else _int(raw['duration'])
         if duration is None or not 1 <= duration <= MAX_DURATION:
             error(f'"durata" must be 1–{MAX_DURATION} minutes (one booking interval).')
+        section = parse_section(raw['section'])
+        if section is False:
+            error('"sectie" is romana (RO) or engleza (EN), or empty for a faculty with one section.')
         spacing = 0 if raw['spacing'] in (None, '') else _int(raw['spacing'])
         if spacing not in SPACINGS:
             error('"spatiere" is the number of empty seats between students: 0, 1 or 2.')
         if errors:
             continue
         code = str(raw['code'] or '').strip()
-        series = series_name(raw['series'], raw['specialization'], raw['year'], filename)
+        series = series_name(raw['series'], raw['specialization'], raw['year'], filename, section)
         rows.append({
             'key': exam_key(code, subject, professor, groups, series), 'code': code or None,
             'subject': subject, 'professor': professor, 'series': series, 'groups': groups,
             'students': students, 'duration': duration, 'spacing': spacing,
             'date': day.isoformat(), 'specialization': str(raw['specialization'] or '').strip() or None,
-            'year': str(raw['year'] or '').strip() or None, 'source_file': filename, 'row': label,
+            'year': str(raw['year'] or '').strip() or None, 'section': section,
+            'source_file': filename, 'row': label,
         })
     return ([] if errors else rows), errors
 
@@ -256,8 +275,8 @@ def parse_files(files, date_from, date_to, existing=()):
     """Parse several files; duplicates across files (or with exams already
     imported from another file) are errors. Returns (rows_by_file, errors).
 
-    ``existing``: the session's exams (key, source_file, subject, series,
-    groups, date); those of the files given here are replaced, not kept.
+    ``existing``: the session's exams (key, source_file, series, section);
+    those of the files given here are replaced, not kept.
     """
     rows_by_file, errors = {}, []
     names = [f.get('filename') or 'file' for f in files]
@@ -266,8 +285,10 @@ def parse_files(files, date_from, date_to, existing=()):
     seen = {}
     replaced = set(names)
     kept = [e for e in existing if e['source_file'] not in replaced]
+    sections = {}                       # series -> (section, file): one series, one section
     for exam in kept:
         seen[exam['key']] = (exam['source_file'], None)
+        sections.setdefault(norm(exam['series'] or ''), (exam.get('section'), exam['source_file']))
     for item in files:
         name = item.get('filename') or 'file'
         rows, file_errors = parse_file(name, item.get('content') or '', date_from, date_to)
@@ -280,10 +301,21 @@ def parse_files(files, date_from, date_to, existing=()):
                                                'subject, professor and groups or series).'})
             else:
                 seen[row['key']] = (name, row['row'])
+        for row in rows:
+            other = sections.setdefault(norm(row['series']), (row.get('section'), name))
+            if other[0] != row.get('section'):
+                file_errors.append({'file': name, 'row': row['row'], 'message': (
+                    f'Series {row["series"]} is already in the {_section_text(other[0])} ({other[1]}); '
+                    f'give the {_section_text(row.get("section"))} series its own name.')})
+                break
         errors.extend(file_errors)
         if not file_errors:
             rows_by_file[name] = rows
     return rows_by_file, errors
+
+
+def _section_text(code):
+    return f"{SECTIONS[code]} section" if code else "file without a section"
 
 
 def parse_period(value):
