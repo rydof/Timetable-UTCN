@@ -1947,3 +1947,48 @@ a.ep-chip {
   display: block;
   margin-top: 2px;
 }
+
+/* ── Header tools: managing sessions, apart from the faculty ───────────── */
+.ep-head-tools {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.ep-manage-sessions {
+  min-height: 34px;
+}
+.ep-session-picker {
+  max-width: 820px;
+}
+.ep-dialog-wide {
+  width: min(720px, 100%);
+}
+.ep-manage-list {
+  margin: 0;
+}
+.ep-manage-list li {
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ep-manage-list li:last-child {
+  border-bottom: 0;
+}
+.ep-manage-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ep-manage-item .ep-phase {
+  margin-left: 4px;
+}
+.ep-manage-actions {
+  display: flex;
+  gap: 14px;
+  flex: none;
+}
+.ep-dialog .ep-rename {
+  width: 100%;
+}

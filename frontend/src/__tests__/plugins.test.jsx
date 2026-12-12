@@ -671,3 +671,58 @@ describe('shared sessions', () => {
     expect(screen.getByRole('button', { name: '← All sessions' })).toBeTruthy()
   })
 })
+
+describe('managing sessions', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setFaculty('')
+  })
+
+  it('is apart from the faculty: create, rename and delete from the header', async () => {
+    let periods = [{
+      id: 3, name: 'Sesiunea de iarnă 2027', date_from: '2027-01-25', date_to: '2027-01-29', session_id: null,
+      exams: 0, confirmed: 0, faculties: [{ code: 'IE', exams: 4, confirmed: 0 }]
+    }]
+    const created = { id: 4, name: 'Sesiunea de vară 2027', date_from: '2027-06-14', date_to: '2027-06-18', faculties: [] }
+    const create = vi.fn((options) => {
+      periods = [created, ...periods]
+      return respond(200, { period: created, periods })
+    })
+    const rename = vi.fn(() => {
+      periods = periods.map((p) => (p.id === 4 ? { ...p, name: 'Sesiune Vara' } : p))
+      return respond(200, { period: periods[0], periods })
+    })
+    vi.stubGlobal('fetch', server({
+      'GET /periods': () => respond(200, { periods }),
+      'POST /periods': create,
+      'POST /periods/4/rename': rename
+    }))
+    render(<ExamsApp />)
+    // No faculty chosen: the button is there all the same.
+    await screen.findByText('Which faculty are you planning for?')
+    fireEvent.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    const dialog = screen.getByRole('dialog', { name: 'Exam sessions' })
+    await within(dialog).findByText(/Sesiunea de iarnă 2027/)
+    // IE has exams in it: it cannot be deleted.
+    expect(within(dialog).getByRole('button', { name: 'Delete Sesiunea de iarnă 2027' }).disabled).toBe(true)
+    // Create: first day, then the last, the name is suggested.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next month' }))
+    for (let i = 0; i < 5; i++) fireEvent.click(within(dialog).getByRole('button', { name: 'Next month' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Mon 14 Jun 2027/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Fri 18 Jun 2027/ }))
+    expect(within(dialog).getByLabelText('Session name').value).toBe('Sesiunea de vară 2027')
+    fireEvent.click(within(dialog).getByRole('button', { name: /Create the session/ }))
+    expect(await within(dialog).findByText(/created\. Every faculty finds it/)).toBeTruthy()
+    expect(JSON.parse(create.mock.calls[0][0].body)).toEqual({ date_from: '2027-06-14', date_to: '2027-06-18', name: 'Sesiunea de vară 2027' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Rename Sesiunea de vară 2027' }))
+    fireEvent.change(within(dialog).getByLabelText('New name for Sesiunea de vară 2027'), { target: { value: 'Sesiune Vara' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByText('Renamed to Sesiune Vara for every faculty.')).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})

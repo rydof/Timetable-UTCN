@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ask } from './ConfirmDialog'
 import FavoritesPicker from './FavoritesPicker'
-import PeriodPicker from './PeriodPicker'
 import SessionBar from './SessionBar'
 import StatusBadge from './StatusBadge'
 import { href } from './examApi'
@@ -22,7 +21,6 @@ import {
   sessionPhase,
   sessionTitle,
   slotText,
-  suggestSessionName,
   spacingText,
   takenAllDay,
   takenBy
@@ -31,28 +29,23 @@ import {
 const PHASE_LABEL = { past: 'Past', current: 'In progress', upcoming: 'Upcoming' }
 
 // The university's exam sessions ("Sesiunea de iarnă 2027"): the same name
-// and days for every faculty. Each faculty plans its own exams in them.
-function SessionPicker({ call, faculty, setSessionId }) {
+// and days for every faculty; the faculty opens one to plan its own exams.
+// Sessions are created, renamed and deleted with "Manage sessions" (header).
+function SessionPicker({ call, faculty, setSessionId, sessionsVersion, openSessions }) {
   const [list, setList] = useState(null)
-  const [period, setPeriod] = useState({ from: '', to: '' })
-  const [name, setName] = useState('')
-  const [nameTouched, setNameTouched] = useState(false)
-  const [error, setError] = useState(null)
+  const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const suggested = suggestSessionName(period.from, period.to)
-  const nameValue = nameTouched ? name : suggested
 
   useEffect(() => {
-    setList(null)
     call('/periods').then((res) => res.ok && setList(res.data.periods))
-  }, [call, faculty])
+  }, [call, faculty, sessionsVersion])
 
   async function open(p) {
     setBusy(true)
     const res = await call(`/periods/${p.id}/open`, {})
     setBusy(false)
     if (res.ok) setSessionId(res.data.session.id)
-    else setError({ text: res.data?.error || 'The session could not be opened.' })
+    else setError(res.data?.error || 'The session could not be opened.')
   }
 
   async function removeMine(p) {
@@ -70,151 +63,75 @@ function SessionPicker({ call, faculty, setSessionId }) {
     const res = await call(`/sessions/${p.session_id}/delete`, {})
     if (res.ok) {
       setList(res.data.periods)
-      setError(null)
-    } else setError({ text: res.data?.error || 'The exams could not be removed.' })
-  }
-
-  async function removeSession(p) {
-    const ok = await ask({
-      title: `Delete ${sessionTitle(p)}?`,
-      body: 'No faculty has exams in it yet. It disappears for every faculty.',
-      confirm: 'Delete the session',
-      tone: 'danger'
-    })
-    if (!ok) return
-    const res = await call(`/periods/${p.id}/delete`, {})
-    if (res.ok) {
-      setList(res.data.periods)
-      setError(null)
-    } else setError({ text: res.data?.error || 'The session could not be deleted.' })
-  }
-
-  async function create() {
-    setBusy(true)
-    const res = await call('/periods', { date_from: period.from, date_to: period.to, name: nameValue })
-    if (res.ok) {
-      const opened = await call(`/periods/${res.data.period.id}/open`, {})
-      setBusy(false)
-      if (opened.ok) setSessionId(opened.data.session.id)
-      else setList(res.data.periods)
-      return
-    }
-    setBusy(false)
-    const same = res.status === 409 && (list || []).find((p) => p.id === res.data?.period_id)
-    setError({ text: res.data?.error || 'The session could not be created.', open: same || null })
+      setError('')
+    } else setError(res.data?.error || 'The exams could not be removed.')
   }
 
   return (
-    <div className="ep-grid-2">
-      <div className="ep-card">
-        <div>
-          <h3>Exam sessions</h3>
-          <p className="ep-hint">The same for every faculty: open one to plan the exams of {faculty}.</p>
-        </div>
-        {!list ? (
-          <p className="ep-hint">Loading…</p>
-        ) : list.length === 0 ? (
-          <div className="ep-empty ep-empty-inline">
-            <p>
-              <strong>No sessions yet.</strong>
-            </p>
-            <p className="ep-hint">
-              A session is one exam period of the university, for example the winter session. Create it
-              once on the right; every faculty then finds it here.
-            </p>
-          </div>
-        ) : (
-          <ul className="ep-session-list">
-            {list.map((p) => {
-              const phase = sessionPhase(p)
-              const others = p.faculties.filter((f) => f.code !== faculty)
-              return (
-                <li key={p.id} className={`ep-session-item ${phase}`}>
-                  <button type="button" className="ep-session-open" disabled={busy} onClick={() => open(p)}>
-                    <span className="ep-session-period">
-                      {sessionTitle(p)}
-                      <span className={`ep-phase ${phase}`}>{PHASE_LABEL[phase]}</span>
-                    </span>
-                    <span className="ep-hint">
-                      {p.name ? `${periodText(p.date_from, p.date_to)} · ` : ''}
-                      {p.exams
-                        ? `${faculty}: ${plural(p.exams, 'exam')}${p.confirmed ? `, ${p.confirmed} confirmed` : ''}`
-                        : `${faculty}: no exams yet`}
-                    </span>
-                    {others.length > 0 && (
-                      <span className="ep-hint ep-session-others">
-                        Also planning: {others.map((f) => `${f.code} (${f.exams})`).join(', ')}
-                      </span>
-                    )}
-                  </button>
-                  {p.exams > 0 ? (
-                    <button
-                      type="button"
-                      className="ep-link ep-danger-link"
-                      onClick={() => removeMine(p)}
-                      aria-label={`Remove ${faculty}'s exams from ${sessionTitle(p)}`}
-                    >
-                      Remove {faculty}'s exams
-                    </button>
-                  ) : (
-                    p.faculties.length === 0 && (
-                      <button
-                        type="button"
-                        className="ep-link ep-danger-link"
-                        onClick={() => removeSession(p)}
-                        aria-label={`Delete the session ${sessionTitle(p)}`}
-                      >
-                        Delete
-                      </button>
-                    )
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
+    <div className="ep-card ep-session-picker">
+      <div>
+        <h3>Exam sessions</h3>
+        <p className="ep-hint">Choose the session to plan the exams of {faculty} in.</p>
       </div>
-      <div className="ep-card">
-        <h3>New session</h3>
-        <p className="ep-hint">Created once for the whole university: every faculty finds it in its list.</p>
-        <PeriodPicker value={period} onChange={setPeriod} />
-        <label className="ep-field ep-session-name">
-          <span>Name</span>
-          <input
-            value={nameValue}
-            maxLength={80}
-            placeholder="e.g. Sesiunea de iarnă 2027"
-            onChange={(e) => {
-              setNameTouched(true)
-              setName(e.target.value)
-            }}
-            aria-label="Session name"
-          />
-          <span className="ep-hint">The same name for every faculty; it can be renamed later.</span>
-        </label>
-        {error && (
-          <p className="ep-banner error" role="alert">
-            {error.text}
-            {error.open && (
-              <button type="button" className="ep-link" onClick={() => open(error.open)}>
-                Open it
-              </button>
-            )}
+      {error && (
+        <p className="ep-banner error" role="alert">
+          {error}
+        </p>
+      )}
+      {!list ? (
+        <p className="ep-hint">Loading…</p>
+      ) : list.length === 0 ? (
+        <div className="ep-empty ep-empty-inline">
+          <p>
+            <strong>No sessions yet.</strong>
           </p>
-        )}
-        <button
-          type="button"
-          className="btn primary ep-wide"
-          disabled={!period.from || !period.to || busy}
-          onClick={create}
-        >
-          {busy
-            ? 'Creating…'
-            : period.from && period.to
-              ? `Create the session ${periodText(period.from, period.to)}`
-              : 'Choose the first and last day'}
-        </button>
-      </div>
+          <p className="ep-hint">
+            A session is an exam period of the whole university, for example the winter session. It is created
+            once, with Manage sessions at the top of the page; every faculty then finds it here.
+          </p>
+          <button type="button" className="btn primary" onClick={openSessions}>
+            Manage sessions
+          </button>
+        </div>
+      ) : (
+        <ul className="ep-session-list">
+          {list.map((p) => {
+            const phase = sessionPhase(p)
+            const others = p.faculties.filter((f) => f.code !== faculty)
+            return (
+              <li key={p.id} className={`ep-session-item ${phase}`}>
+                <button type="button" className="ep-session-open" disabled={busy} onClick={() => open(p)}>
+                  <span className="ep-session-period">
+                    {sessionTitle(p)}
+                    <span className={`ep-phase ${phase}`}>{PHASE_LABEL[phase]}</span>
+                  </span>
+                  <span className="ep-hint">
+                    {p.name ? `${periodText(p.date_from, p.date_to)} · ` : ''}
+                    {p.exams
+                      ? `${faculty}: ${plural(p.exams, 'exam')}${p.confirmed ? `, ${p.confirmed} confirmed` : ''}`
+                      : `${faculty}: no exams yet`}
+                  </span>
+                  {others.length > 0 && (
+                    <span className="ep-hint ep-session-others">
+                      Also planning: {others.map((f) => `${f.code} (${f.exams})`).join(', ')}
+                    </span>
+                  )}
+                </button>
+                {p.exams > 0 && (
+                  <button
+                    type="button"
+                    className="ep-link ep-danger-link"
+                    onClick={() => removeMine(p)}
+                    aria-label={`Remove ${faculty}'s exams from ${sessionTitle(p)}`}
+                  >
+                    Remove {faculty}'s exams
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </div>
   )
 }

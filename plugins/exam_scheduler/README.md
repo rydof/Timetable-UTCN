@@ -61,12 +61,15 @@ sessions.
 2. **Exams**: the university's sessions (tagged In progress / Upcoming /
    Past), each with how far the faculty is ("AC: 13 exams, 12 confirmed") and
    who else plans in it ("Also planning: ETTI (10), IE (4)"); *Remove AC's
-   exams* takes the faculty out (the session stays for the others), *Delete*
-   only shows while no faculty has exams in it. A new session is created once
-   for everyone, from a calendar range (click the first day, then the last, or
-   the first day and *1/2/3 weeks*, counted from it) and a name (suggested from
-   the days, e.g. "Sesiunea de iarnă 2027"; *Rename* on the session's title
-   renames it for every faculty). Then the files: drag and drop (or
+   exams* takes the faculty out (the session stays for the others). Sessions
+   themselves are managed with **Manage sessions** in the page header, apart
+   from the Faculty menu and available before a faculty is chosen: the list
+   with *Rename* (for every faculty) and *Delete* (only while no faculty has
+   exams in it), and *New session*, created once for everyone from a calendar
+   range (click the first day, then the last, or the first day and *1/2/3
+   weeks*, counted from it) and a name (suggested from the days, e.g.
+   "Sesiunea de iarnă 2027"). *Rename* on an open session's title works too.
+   Then the files: drag and drop (or
    choose) one file per series; errors per file and row, before anything is
    saved; the files already imported are listed with their exam counts. Exam
    table grouped by day, with search (accents and case ignored) and filters

@@ -5,6 +5,7 @@ import SessionView from './SessionView'
 import ResultView from './ResultView'
 import OverviewView from './OverviewView'
 import FacultiesDialog from './FacultiesDialog'
+import SessionsDialog from './SessionsDialog'
 import './exams.css'
 
 const FACULTY_KEY = 'utcn-exam-faculty'
@@ -147,6 +148,9 @@ export default function ExamsApp() {
   const [roomsVersion, setRoomsVersion] = useState(0)
   const [signIn, setSignIn] = useState(false)
   const [managing, setManaging] = useState(false)
+  const [managingSessions, setManagingSessions] = useState(false)
+  // Bumped when sessions change in the dialog: the lists reload.
+  const [sessionsVersion, setSessionsVersion] = useState(0)
   const [error, setError] = useState('')
 
   const call = useCallback(async (path, body) => {
@@ -219,7 +223,10 @@ export default function ExamsApp() {
     )
   }
 
-  const shared = { call, config, setConfig, faculty, sessionId, setSessionId, detail, setDetail, setView }
+  const shared = {
+    call, config, setConfig, faculty, sessionId, setSessionId, detail, setDetail, setView,
+    sessionsVersion, openSessions: () => setManagingSessions(true)
+  }
   const facultyName = config?.faculties.find((f) => f.code === faculty)?.name
   // Without a faculty only the welcome screen and All exams can be shown.
   const tabs = faculty ? VIEWS : WELCOME_VIEWS
@@ -236,6 +243,12 @@ export default function ExamsApp() {
             interval and a room, then confirm to reserve the rooms for your faculty.
           </p>
         </div>
+        <div className="ep-head-tools">
+        {config && (
+          <button type="button" className="btn ghost ep-manage-sessions" onClick={() => setManagingSessions(true)}>
+            Manage sessions
+          </button>
+        )}
         <div className="ep-faculty-box">
         <label className="ep-faculty">
           Faculty
@@ -258,6 +271,7 @@ export default function ExamsApp() {
             Manage faculties
           </button>
         )}
+        </div>
         </div>
       </header>
 
@@ -282,6 +296,17 @@ export default function ExamsApp() {
         <p className="ep-banner error" role="alert">
           {error}
         </p>
+      )}
+
+      {managingSessions && (
+        <SessionsDialog
+          call={call}
+          onClose={() => setManagingSessions(false)}
+          onChanged={() => {
+            setSessionsVersion((v) => v + 1)
+            setRoomsVersion((v) => v + 1) // the open session's name may have changed
+          }}
+        />
       )}
 
       {managing && (
