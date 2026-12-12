@@ -371,7 +371,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  width: 150px;
+  width: 190px;
   min-height: 34px;
   padding: 0 8px;
   border: 1px solid var(--border-2);
@@ -1704,4 +1704,20 @@ a.ep-chip {
   .ep-faculty-box {
     align-items: flex-start;
   }
+}
+
+/* Menus in the exam list: one width per column, whatever the options say
+   (a long room name is cut in the closed menu, shown whole when opened). */
+.exam-planner select.ep-pick {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.exam-planner select.ep-pick-slot {
+  width: 130px;
+}
+.exam-planner select.ep-pick-room {
+  width: 190px;
 }

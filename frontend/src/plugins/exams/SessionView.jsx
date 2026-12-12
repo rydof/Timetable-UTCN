@@ -545,7 +545,7 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
                           disabled={locked || saving === exam.id}
                           title={locked ? lockText : undefined}
                           aria-label={`Fixed interval for ${exam.subject}`}
-                          className={exam.pin?.slot ? 'ep-set' : ''}
+                          className={'ep-pick ep-pick-slot' + (exam.pin?.slot ? ' ep-set' : '')}
                           onChange={(e) => pin(exam, { slot: e.target.value || null })}
                         >
                           <option value="">Any</option>
@@ -567,7 +567,7 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
                           disabled={locked || saving === exam.id}
                           title={locked ? lockText : undefined}
                           aria-label={`Fixed room for ${exam.subject}`}
-                          className={exam.pin?.room_id ? 'ep-set' : ''}
+                          className={'ep-pick ep-pick-room' + (exam.pin?.room_id ? ' ep-set' : '')}
                           onChange={(e) => pin(exam, { room_id: Number(e.target.value) || null })}
                         >
                           <option value="">Any</option>
