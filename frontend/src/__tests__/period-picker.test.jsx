@@ -56,13 +56,14 @@ describe('Period picker', () => {
     fireEvent.keyDown(start, { key: 'ArrowDown' })
     expect(day('Mon 1 Feb 2027').tabIndex).toBe(0)
     fireEvent.click(screen.getByText('2 weeks'))
-    expect(onChange).toHaveBeenCalledWith({ from: '2027-01-25', to: '2027-02-05' })
+    expect(onChange).toHaveBeenCalledWith({ from: '2027-01-25', to: '2027-02-07' })
   })
 
-  it('counts the week buttons from the day clicked, ending on a weekday', () => {
-    expect(presetRange('2027-01-25', 1)).toEqual({ from: '2027-01-25', to: '2027-01-29' })     // Mon: Mon–Fri
+  it('counts the week buttons from the day clicked, 7 days a week', () => {
+    expect(presetRange('2027-01-25', 1)).toEqual({ from: '2027-01-25', to: '2027-01-31' })     // Mon: Mon–Sun
+    expect(presetRange('2027-01-25', 3)).toEqual({ from: '2027-01-25', to: '2027-02-14' })     // 21 days
     expect(presetRange('2027-01-27', 3)).toEqual({ from: '2027-01-27', to: '2027-02-16' })     // Wed + 3 weeks
-    expect(presetRange('2027-01-29', 2)).toEqual({ from: '2027-01-29', to: '2027-02-11' })     // Fri: ends Thu
+    expect(presetRange('2027-01-29', 2)).toEqual({ from: '2027-01-29', to: '2027-02-11' })     // Fri: 14 days, ends Thu
     const onChange = setup({ from: '', to: '' })
     expect(screen.getByText('Or, after the first day:')).toBeTruthy()
     expect(screen.getByText('3 weeks').disabled).toBe(true)

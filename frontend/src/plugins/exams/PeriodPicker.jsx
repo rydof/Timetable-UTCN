@@ -38,13 +38,11 @@ export function clickDay(anchor, day) {
 }
 
 // Built by hand: browsers disagree on commas in "Mon 25 Jan 2027".
-// "N weeks" from the chosen day: N × 7 days counted from it, ending on the
-// Friday before when that lands on a weekend (no exams on Saturday/Sunday).
+// "N weeks" from the chosen day: exactly N × 7 days, the chosen day included
+// (3 weeks = 21 days, even when the last one is a Saturday or Sunday).
 export function presetRange(start, weeks) {
   const end = addLocalDays(toDate(start), Math.min(7 * weeks, MAX_DAYS) - 1)
-  const back = { 6: 1, 0: 2 }[end.getDay()] || 0
-  const last = localDateStr(addLocalDays(end, -back))
-  return { from: start, to: last < start ? start : last }
+  return { from: start, to: localDateStr(end) }
 }
 
 function formatShort(iso, withYear) {
