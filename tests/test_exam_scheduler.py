@@ -6,6 +6,7 @@ of the solver's own candidate filter.
 """
 import io
 import itertools
+import json
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -1716,3 +1717,172 @@ def test_full_demo_set_imports_cleanly_and_plans_every_exam_but_the_drawing_one(
         status, confirmed = call(client, faculty, f'/sessions/{sid}/confirm', {})
         assert status == 200 and not confirmed['conflicts']
     assert total > 240 and left == ['Geometrie descriptiva']          # 180 seats with free seats
+
+
+# ── Exams added and deleted by hand ──────────────────────────────────────
+
+MANUAL = {'subject': 'Retele de calculatoare', 'professor': 'D. Pop', 'series': 'CTI2-A', 'date': '2027-01-28',
+          'students': '60', 'specialization': 'CTI', 'year': '2'}
+
+
+def test_an_exam_can_be_added_by_hand_and_is_checked_like_a_file_row(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    before = len(call(client, 'AC', f'/sessions/{sid}')[1]['exams'])
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams', MANUAL)
+    assert status == 200, data
+    exams = data['detail']['exams']
+    added = next(e for e in exams if e['id'] == data['exam_id'])
+    assert len(exams) == before + 1
+    assert added['source_file'] == '(added by hand)' and added['students'] == 60 and added['duration'] == 180
+    assert added['series'] == 'CTI2-A' and added['groups'] == []
+    # The same exam twice is refused, like a duplicate row.
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams', MANUAL)
+    assert status == 400 and 'already in the session (added by hand)' in data['error']
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams', {**MANUAL, 'subject': 'Algoritmi',
+                                                                   'professor': 'A. Popescu'})
+    assert status == 400 and 'from ac-cti2-a.csv' in data['error']
+    # The form's own labels in the errors.
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams', {**MANUAL, 'subject': 'Fizica', 'students': '0',
+                                                                   'date': '2027-03-01', 'series': ''})
+    assert status == 400
+    assert 'Give the series' in data['error'] and 'Students must be' in data['error']
+    assert 'outside the session' in data['error'] and '"' not in data['error'].split('2027-03-01')[0]
+    # One series, one section.
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams', {**MANUAL, 'subject': 'Fizica', 'section': 'EN'})
+    assert status == 400 and 'Series CTI2-A is in the' in data['error']
+    # Another faculty cannot add to this session.
+    assert call(client, 'IE', f'/sessions/{sid}/exams', {**MANUAL, 'subject': 'Fizica'})[0] in (403, 404)
+
+
+def test_an_exam_added_by_hand_is_planned_and_taken_over_by_a_later_file(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    exam_id = call(client, 'AC', f'/sessions/{sid}/exams', MANUAL)[1]['exam_id']
+    call(client, 'AC', f'/sessions/{sid}/exams/{exam_id}/pin', {'slot': '08:00-11:00', 'room_id': None})
+    _, data = call(client, 'AC', f'/sessions/{sid}/run', {})
+    assert next(e for e in data['detail']['exams'] if e['id'] == exam_id)['assignment']
+    # The complete file arrives with this exam in it: no duplicate error, the
+    # exam (and its fixed interval) now belongs to the file.
+    content = FIXTURE.read_sample('ac-cti2-a.csv').rstrip('\r\n') + '\r\nRetele de calculatoare;D. Pop;2027-01-28;60;;;\r\n'
+    status, data = call(client, 'AC', f'/sessions/{sid}/import',
+                        {'files': [{'filename': 'ac-cti2-a.csv', 'content': content}]})
+    assert status == 200, data
+    exam = next(e for e in data['detail']['exams'] if e['id'] == exam_id)
+    assert exam['source_file'] == 'ac-cti2-a.csv' and exam['pin']['slot'] == '08:00-11:00'
+    assert sum(e['subject'] == 'Retele de calculatoare' for e in data['detail']['exams']) == 1
+
+
+def test_re_importing_a_file_keeps_the_exams_added_by_hand(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    exam_id = call(client, 'AC', f'/sessions/{sid}/exams', MANUAL)[1]['exam_id']
+    status, data = call(client, 'AC', f'/sessions/{sid}/import',
+                        {'files': [{'filename': 'ac-cti2-a.csv', 'content': FIXTURE.read_sample('ac-cti2-a.csv')}]})
+    assert status == 200 and any(e['id'] == exam_id for e in data['detail']['exams'])
+    status, data = call(client, 'AC', f'/sessions/{sid}/import',
+                        {'files': [{'filename': '(added by hand)', 'content': FIXTURE.read_sample('ac-cti2-a.csv')}]})
+    assert status == 400
+
+
+def test_deleting_an_exam_releases_its_room_and_drops_it_from_the_plan(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    _, data = call(client, 'AC', f'/sessions/{sid}/confirm', {})
+    exam = next(e for e in data['detail']['exams'] if e['confirmed'])
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams/{exam["id"]}/delete', {})
+    assert status == 200 and all(e['id'] != exam['id'] for e in data['detail']['exams'])
+    overview = call(client, '', '/overview')[1]['exams']
+    assert all(e['id'] != exam['id'] for e in overview)
+    assert call(client, 'AC', f'/sessions/{sid}/exams/{exam["id"]}/delete', {})[0] == 404
+    other = new_session(client, 'IE', ['ie-an1.csv'])
+    some = data['detail']['exams'][0]['id']
+    assert call(client, 'IE', f'/sessions/{other}/exams/{some}/delete', {})[0] == 404
+
+
+def test_a_retracted_exam_stays_in_the_plan_as_a_draft_in_its_booked_place(tmp_path):
+    client = make_client(tmp_path)
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    call(client, 'AC', f'/sessions/{sid}/run', {})
+    _, data = call(client, 'AC', f'/sessions/{sid}/confirm', {})
+    first, second = [e for e in data['detail']['exams'] if e['confirmed']][:2]
+    # Even with no draft place left, the booked place becomes the draft.
+    with samples.sqlite_db(tmp_path / 'routes.db')() as conn:
+        conn.execute('DELETE FROM exam_assignments WHERE exam_id = ?', (first['id'],))
+    _, data = call(client, 'AC', f'/sessions/{sid}/retract', {'exam_ids': [first['id']]})
+    after = {e['id']: e for e in data['detail']['exams']}
+    assert not after[first['id']]['confirmed'] and after[second['id']]['confirmed']
+    for exam in (first,):
+        assert after[exam['id']]['assignment']['slot'] == exam['confirmed']['slot']
+        assert after[exam['id']]['assignment']['room_id'] == exam['confirmed']['room_id']
+    _, data = call(client, 'AC', f'/sessions/{sid}/retract', {})
+    assert all(not e['confirmed'] and e['assignment'] for e in data['detail']['exams'] if e['id'] in (first['id'], second['id']))
+    statuses = {e['id']: e['status'] for e in call(client, '', '/overview')[1]['exams']}
+    assert statuses[first['id']] == statuses[second['id']] == 'planned'
+
+
+# ── A fix moves the draft at once when the place is free ─────────────────
+
+def _planned(client, sid):
+    _, data = call(client, 'AC', f'/sessions/{sid}/run', {})
+    return data['detail']
+
+
+def test_fixing_a_free_place_moves_the_draft_without_a_run(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    detail = _planned(client, sid)
+    exam = next(e for e in detail['exams'] if e['subject'] == 'Algoritmi')
+    ran_at = detail['last_run']['ran_at']
+    slot = next(s for s in detail['slots'] if s != exam['assignment']['slot'])
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams/{exam["id"]}/pin', {'slot': slot, 'room_id': None})
+    assert status == 200 and data['placed']['moved'] and not data['placed']['conflicts']
+    after = next(e for e in data['exams'] if e['id'] == exam['id'])
+    assert after['assignment']['slot'] == slot
+    # Only the interval was fixed: the room stays when it is free there.
+    assert after['assignment']['room_id'] == exam['assignment']['room_id']
+    assert data['last_run']['ran_at'] == ran_at                  # no planning run
+    # Now a room too, the biggest one: the draft follows.
+    big = max((r for r in data['rooms'] if r['capacity']), key=lambda r: r['capacity'])
+    _, data = call(client, 'AC', f'/sessions/{sid}/exams/{exam["id"]}/pin', {'slot': slot, 'room_id': big['id']})
+    after = next(e for e in data['exams'] if e['id'] == exam['id'])
+    assert (after['assignment']['slot'], after['assignment']['room_id']) == (slot, big['id'])
+    # Unfixing leaves the draft where it is.
+    _, data = call(client, 'AC', f'/sessions/{sid}/exams/{exam["id"]}/pin', {'slot': None, 'room_id': None})
+    assert data['placed'] is None
+    assert next(e for e in data['exams'] if e['id'] == exam['id'])['assignment']['room_id'] == big['id']
+
+
+def test_fixing_a_place_that_clashes_keeps_the_draft_and_says_why(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    call(client, 'AC', f'/sessions/{sid}/exams', {**MANUAL, 'date': '2027-01-25'})     # same series, same day
+    detail = _planned(client, sid)
+    algo = next(e for e in detail['exams'] if e['subject'] == 'Algoritmi')
+    other = next(e for e in detail['exams'] if e['subject'] == MANUAL['subject'])
+    assert algo['assignment']['slot'] != other['assignment']['slot']
+    target = algo['assignment']['slot']
+    status, data = call(client, 'AC', f'/sessions/{sid}/exams/{other["id"]}/pin',
+                        {'slot': target, 'room_id': None})
+    assert status == 200 and not data['placed']['moved']
+    assert any('Clashes with "Algoritmi"' in c and 'CTI2-A' in c for c in data['placed']['conflicts'])
+    after = next(e for e in data['exams'] if e['id'] == other['id'])
+    assert after['pin']['slot'] == target and after['assignment'] == other['assignment']
+    # A room too small is a conflict too.
+    small = min((r for r in data['rooms'] if r['capacity']), key=lambda r: r['capacity'])
+    free = next(s for s in data['slots'] if s != target)
+    _, data = call(client, 'AC', f'/sessions/{sid}/exams/{algo["id"]}/pin', {'slot': free, 'room_id': small['id']})
+    if small['capacity'] < algo['students']:
+        assert any('seats' in c for c in data['placed']['conflicts']) and not data['placed']['moved']
+
+
+def test_fixing_places_an_exam_the_last_run_could_not(tmp_path):
+    client = make_client(tmp_path)
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    detail = _planned(client, sid)
+    exam = next(e for e in detail['exams'] if e['assignment'])
+    with samples.sqlite_db(tmp_path / 'routes.db')() as conn:     # as if the run had left it out
+        conn.execute('DELETE FROM exam_assignments WHERE exam_id = ?', (exam['id'],))
+        run = json.loads(conn.execute('SELECT last_run FROM exam_sessions WHERE id = ?', (sid,)).fetchone()[0])
+        run['unscheduled'] = [{'exam_id': exam['id'], 'reason': 'no room'}]
+        conn.execute('UPDATE exam_sessions SET last_run = ? WHERE id = ?', (json.dumps(run), sid))
+    _, data = call(client, 'AC', f'/sessions/{sid}/exams/{exam["id"]}/pin',
+                   {'slot': exam['assignment']['slot'], 'room_id': None})
+    assert data['placed']['moved']
+    assert next(e for e in data['exams'] if e['id'] == exam['id'])['assignment']
+    assert data['last_run']['unscheduled'] == []

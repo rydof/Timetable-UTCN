@@ -90,8 +90,24 @@ sessions.
    Draft, not reserved / Not scheduled with the
    reason / Not planned yet). A session can be deleted (its confirmed rooms
    are released).
+   *+ Add an exam* adds one exam by hand (subject, professor, series, day,
+   students; groups, specialization, year, section, duration, spacing and code
+   optional), checked like a file row (`importer.manual_exam`; same duplicate
+   and one-series-one-section rules). It is marked *Added by hand*
+   (`source_file` `(added by hand)`), survives re-imports, and a file listing
+   it later takes it over, keeping its id, pins and booking. *Delete* on any
+   exam removes it with its pin, draft and booking (asked first; an exam from
+   a file comes back if that file is uploaded again with it).
+   Fixing an interval or room moves the draft at once when the place is free
+   (`planner.place_now`, no run): what the fix leaves open comes from the
+   current draft, else a free favourite or best-fit room/interval; checked like
+   a run (size, length, Timetable, other faculties' bookings, the professor's
+   bookings, clashes with the session's exams in their current places). When it
+   clashes, the fix is saved, the draft stays and the reasons are shown: run
+   the planner to rearrange.
 3. **Plan**: Run, Confirm (reserve the rooms), Retract, Export CSV.
-   Confirm and Retract ask first, saying what will happen. *Fix* keeps an exam
+   Confirm and Retract ask first, saying what will happen. A retracted exam
+   stays in the plan as a draft in the place it had booked. *Fix* keeps an exam
    where it is on the next runs, only in your plan; *Confirm* books the room in
    the shared register, so no other faculty can take it, until *Retract*. The
    CSV export names rooms without the campus and building prefix ("Sala 40";

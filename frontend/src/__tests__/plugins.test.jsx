@@ -91,6 +91,75 @@ describe('Exam sessions plugin', () => {
     expect(screen.getByRole('button', { name: 'Confirm (1)' })).toBeTruthy()
   })
 
+  it('adds an exam by hand and shows it', async () => {
+    const added = exam(9, 'Networks', { source_file: '(added by hand)', series: 'CTI2-A' })
+    const fetch = server({
+      'POST /sessions/5/exams': () => respond(200, { exam_id: 9, detail: { ...detail, exams: [...detail.exams, added] } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: '+ Add an exam' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add an exam' })
+    const add = within(dialog).getByRole('button', { name: 'Add the exam' })
+    expect(add.disabled).toBe(true)
+    fireEvent.change(within(dialog).getByLabelText('Subject'), { target: { value: 'Networks' } })
+    fireEvent.change(within(dialog).getByLabelText('Professor'), { target: { value: 'D. Pop' } })
+    fireEvent.change(within(dialog).getByLabelText('Series'), { target: { value: 'CTI2-A' } })
+    fireEvent.change(within(dialog).getByLabelText('Students'), { target: { value: '60' } })
+    fireEvent.click(add)
+    expect(await screen.findByText('Networks')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Add an exam' })).toBeNull()
+    expect(screen.getByText('Added by hand')).toBeTruthy()
+    const [, options] = fetch.mock.calls.find(([url]) => url.endsWith('/sessions/5/exams'))
+    expect(JSON.parse(options.body)).toMatchObject({ subject: 'Networks', series: 'CTI2-A', students: '60', date: '2027-01-25' })
+    // An exam added by hand is not listed as an imported file.
+    expect(screen.queryByText('(added by hand)')).toBeNull()
+  })
+
+  it('shows why an exam cannot be added', async () => {
+    vi.stubGlobal('fetch', server({
+      'POST /sessions/5/exams': () => respond(400, { error: 'Give the series (e.g. CTI2-A).' })
+    }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.click(screen.getByRole('button', { name: '+ Add an exam' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add an exam' })
+    for (const [label, value] of [['Subject', 'X'], ['Professor', 'Y'], ['Series', 'Z'], ['Students', '5']])
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add the exam' }))
+    expect(await within(dialog).findByText('Give the series (e.g. CTI2-A).')).toBeTruthy()
+  })
+
+  it('deletes an exam after asking', async () => {
+    const fetch = server({
+      'POST /sessions/5/exams/2/delete': () => respond(200, { detail: { ...detail, exams: detail.exams.filter((e) => e.id !== 2) } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    render(<ExamsApp />)
+    await screen.findByText('Databases')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Databases' }))
+    const box = await screen.findByRole('alertdialog')
+    expect(within(box).getByText(/releases it for the other faculties/)).toBeTruthy()
+    expect(within(box).getByText(/comes back if ac.csv is uploaded again/)).toBeTruthy()
+    fireEvent.click(within(box).getByRole('button', { name: 'Delete the exam' }))
+    await vi.waitFor(() => expect(screen.queryByText('Databases')).toBeNull())
+  })
+
+  it('says when a fix moved the exam in the plan, or why it could not', async () => {
+    let placed = { moved: true, slot: '08:00-11:00', room_id: 2, conflicts: [] }
+    vi.stubGlobal('fetch', server({
+      'POST /sessions/5/exams/1/pin': () => respond(200, { ...detail, placed })
+    }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    fireEvent.change(screen.getByLabelText('Fixed interval for Algorithms'), { target: { value: '08:00-11:00' } })
+    expect(await screen.findByText(/Algorithms: moved in the plan to 08:00–11:00 · BT 503\. No conflicts\./)).toBeTruthy()
+    placed = { moved: false, conflicts: ['Clashes with "Databases" in 08:00-11:00 (group 30221).'] }
+    fireEvent.change(screen.getByLabelText('Fixed room for Algorithms'), { target: { value: '1' } })
+    expect(await screen.findByText(/fixed, but it cannot go there yet: Clashes with "Databases"/)).toBeTruthy()
+  })
+
   it('stops on invalid pins and offers to unfix them', async () => {
     vi.stubGlobal('fetch', server({
       'POST /sessions/5/run': () => respond(409, {

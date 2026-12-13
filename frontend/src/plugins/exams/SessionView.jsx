@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
+import AddExamDialog from './AddExamDialog'
 import { ask } from './ConfirmDialog'
 import FavoritesPicker from './FavoritesPicker'
 import SessionBar from './SessionBar'
 import StatusBadge from './StatusBadge'
 import { href } from './examApi'
 import {
+  MANUAL_FILE,
   SECTION_NAMES,
   choiceText,
   examStatus,
@@ -15,6 +17,7 @@ import {
   matches,
   periodText,
   placeOf,
+  placedMessage,
   plural,
   readFile,
   roomChoices,
@@ -429,6 +432,8 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [flash, setFlash] = useState(null)
+  const [adding, setAdding] = useState(false)
+  const [notice, setNotice] = useState('')
 
   // "Fix it" on the Plan screen: show that exam, scroll to it and highlight it.
   useEffect(() => {
@@ -452,8 +457,10 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
     const res = await call(`/sessions/${session.id}${path}`, body)
     setSaving(null)
     if (res.ok) {
-      setDetail(res.data)
-      setError('')
+      setDetail(res.data.detail || res.data)
+      const said = placedMessage(exam.subject, res.data.placed, roomName)
+      setError(said?.error ? said.text : '')
+      setNotice(said && !said.error ? said.text : '')
     } else setError(`${exam.subject}: ${res.data?.error || 'not saved.'}`)
   }
   const pin = (exam, change) =>
@@ -464,13 +471,62 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
     })
   const favorite = (exam, roomId, on) => post(exam, `/exams/${exam.id}/favorite`, { room_id: roomId, on })
 
+  async function remove(exam) {
+    const body = [
+      exam.confirmed
+        ? 'Its room is reserved: deleting the exam releases it for the other faculties.'
+        : 'What you fixed for it and its place in the plan go with it.'
+    ]
+    if (exam.source_file !== MANUAL_FILE)
+      body.push(`It comes back if ${exam.source_file} is uploaded again with this exam in it.`)
+    const ok = await ask({
+      title: `Delete ${exam.subject} (${groupsText(exam)}, ${formatDay(exam.date)})?`,
+      body,
+      confirm: 'Delete the exam',
+      tone: 'danger'
+    })
+    if (ok) await post(exam, `/exams/${exam.id}/delete`, {})
+  }
+
+  // A new exam: show it, scroll to it and highlight it.
+  function added(examId) {
+    setQuery('')
+    setFilter('all')
+    setFlash(examId)
+    window.requestAnimationFrame(() =>
+      document.getElementById(`ep-exam-${examId}`)?.scrollIntoView?.({ block: 'center' })
+    )
+    window.setTimeout(() => setFlash(null), 4000)
+  }
+
+  const addButton = (
+    <button type="button" className="btn ep-add-exam-btn" onClick={() => setAdding(true)}>
+      + Add an exam
+    </button>
+  )
+  const dialog = adding && (
+    <AddExamDialog
+      call={call}
+      session={session}
+      exams={exams}
+      setDetail={setDetail}
+      onClose={() => setAdding(false)}
+      onAdded={added}
+    />
+  )
+
   if (!exams.length) {
     return (
       <div className="ep-empty">
         <p>
           <strong>No exams yet.</strong>
         </p>
-        <p className="ep-hint">Upload the files from the heads of series above; their exams will be listed here.</p>
+        <p className="ep-hint">
+          Upload the files from the heads of series above; their exams will be listed here. Or add them one by
+          one.
+        </p>
+        {addButton}
+        {dialog}
       </div>
     )
   }
@@ -487,7 +543,9 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
     <div className="ep-card">
       <div className="ep-card-head">
         <h3>Exams ({exams.length})</h3>
+        {addButton}
       </div>
+      {dialog}
       <p className="ep-hint">
         The planner chooses the interval and room. To decide yourself, <strong>fix</strong> an interval,
         a room or both: they are kept on every run. ★ Favourite rooms are tried first for this subject
@@ -519,6 +577,14 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
         <p className="ep-banner error" role="alert">
           {error}
           <button type="button" className="ep-dismiss" aria-label="Dismiss" onClick={() => setError('')}>
+            ×
+          </button>
+        </p>
+      )}
+      {notice && (
+        <p className="ep-banner" role="status">
+          {notice}
+          <button type="button" className="ep-dismiss" aria-label="Dismiss" onClick={() => setNotice('')}>
             ×
           </button>
         </p>
@@ -589,6 +655,18 @@ function ExamTable({ call, detail, setDetail, focusExam, clearFocus }) {
                           {exam.section ? ` · ${SECTION_NAMES[exam.section] || exam.section} section` : ''}
                           {exam.specialization ? ` · ${exam.specialization}` : ''}
                           {exam.year ? ` · year ${exam.year}` : ''}
+                        </span>
+                        <span className="ep-sub ep-exam-actions">
+                          {exam.source_file === MANUAL_FILE && <span className="ep-badge">Added by hand</span>}
+                          <button
+                            type="button"
+                            className="ep-link ep-danger-link"
+                            disabled={saving === exam.id}
+                            onClick={() => remove(exam)}
+                            aria-label={`Delete ${exam.subject}`}
+                          >
+                            Delete
+                          </button>
                         </span>
                       </td>
                       <td>

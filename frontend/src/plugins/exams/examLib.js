@@ -235,9 +235,14 @@ export function matches(query, ...fields) {
 }
 
 // "Exam files" already imported: file name -> exam count, in name order.
+// source_file of an exam added by hand (plugins/exam_scheduler/importer.py).
+export const MANUAL_FILE = '(added by hand)'
+
 export function importedFiles(exams) {
   const files = new Map()
-  for (const exam of exams || []) files.set(exam.source_file, (files.get(exam.source_file) || 0) + 1)
+  for (const exam of exams || []) {
+    if (exam.source_file !== MANUAL_FILE) files.set(exam.source_file, (files.get(exam.source_file) || 0) + 1)
+  }
   return [...files.entries()].sort(([a], [b]) => a.localeCompare(b))
 }
 
@@ -310,4 +315,20 @@ export function spotlight(id, focusId = id) {
     const target = document.getElementById(focusId)
     if (target && !target.disabled) target.focus?.({ preventScroll: true })
   }, 60)
+}
+
+// What a fix did to the plan (the server's "placed"): moved at once, or why
+// it cannot go there until the planner runs again. null: nothing to say.
+export function placedMessage(subject, placed, roomName) {
+  if (!placed) return null
+  if (placed.unverified)
+    return { error: true, text: `${subject}: fixed. The timetable cannot be checked right now; run the planner to place it.` }
+  if (placed.conflicts?.length)
+    return {
+      error: true,
+      text: `${subject}: fixed, but it cannot go there yet: ${placed.conflicts.join(' ')} Run the planner to rearrange the others around it.`
+    }
+  if (placed.moved)
+    return { text: `${subject}: moved in the plan to ${slotText(placed.slot)} · ${roomName(placed.room_id)}. No conflicts.` }
+  return null
 }

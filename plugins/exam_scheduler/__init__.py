@@ -23,7 +23,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 
 from datetime import date
 from . import availability, planner, store
-from .importer import TEMPLATE, parse_files, parse_period
+from .importer import TEMPLATE, manual_exam, parse_files, parse_period
 from .model import norm, sub_slots_for
 
 blueprint = Blueprint('exam_scheduler', __name__)
@@ -483,6 +483,34 @@ def import_files(session_id):
                        removed=len(result['removed']), detail=_detail(conn, store.get_session(conn, session_id)))
 
 
+@blueprint.post('/sessions/<int:session_id>/exams')
+def add_exam(session_id):
+    """Add one exam by hand (one missing from the files, or sent later)."""
+    body = _body()
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        row, errors = manual_exam(body, parse_period(session['date_from']), parse_period(session['date_to']),
+                                  store.exams(conn, session_id))
+        if errors:
+            return _error(' '.join(errors))
+        exam_id = store.add_exam(conn, session_id, row)
+        return jsonify(exam_id=exam_id, detail=_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/delete')
+def delete_exam(session_id, exam_id):
+    """Delete one exam: its fixed place, draft and booked room go with it."""
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        if not store.remove_exam(conn, session_id, exam_id):
+            return _error('This exam is not in the session.', 404)
+        return jsonify(detail=_detail(conn, session))
+
+
 @blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/pin')
 def pin_exam(session_id, exam_id):
     body = _body()
@@ -505,7 +533,23 @@ def pin_exam(session_id, exam_id):
         if conflict:
             return _error(conflict, 409)
         store.set_pin(conn, exam_id, slot, room_id)
-        return jsonify(_detail(conn, session))
+        placed = _place_now(conn, session, exam_id) if (slot or room_id) else None
+        return jsonify({**_detail(conn, store.get_session(conn, session_id)), 'placed': placed})
+
+
+def _place_now(conn, session, exam_id):
+    """Move the exam's draft to its fixed place when that is free (no run)."""
+    services = _services()
+    provider, inventory = services.get('room_availability'), services.get('room_inventory')
+    try:
+        if provider is None or inventory is None:
+            raise RuntimeError('No timetable is connected.')
+        payload = provider(parse_period(session['date_from']), parse_period(session['date_to']))
+        rooms_inventory = inventory()
+    except Exception as exc:
+        current_app.logger.warning('Exam planner: availability unknown on pin: %s', exc)
+        return {'moved': False, 'conflicts': [], 'unverified': True}
+    return planner.place_now(conn, session, exam_id, rooms_inventory, payload)
 
 
 @blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/favorite')

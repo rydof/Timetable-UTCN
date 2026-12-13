@@ -2012,3 +2012,47 @@ a.ep-chip {
 .ep-dialog .ep-rename {
   width: 100%;
 }
+
+/* ── Exams added and deleted by hand ───────────────────────────────────── */
+.ep-add-exam {
+  width: min(640px, 100%);
+}
+.ep-add-exam-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.ep-add-exam-form .ep-span-2 {
+  grid-column: 1 / -1;
+}
+.ep-add-exam-form .ep-field input,
+.ep-add-exam-form .ep-field select {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+.ep-dialog-actions {
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ep-exam-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.ep-exam-actions .ep-badge {
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .ep-add-exam-form {
+    grid-template-columns: 1fr;
+  }
+}
+.ep-card-head .ep-add-exam-btn {
+  margin-left: auto;
+}
+.ep-exam-actions .ep-badge {
+  color: var(--accent);
+  background: var(--accent-bg);
+}

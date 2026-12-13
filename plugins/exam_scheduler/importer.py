@@ -221,6 +221,64 @@ def _map_columns(filename, records, errors, header=None):
             for label, raw in records]
 
 
+# How an error names a field: the column of a file, or the label of the
+# "Add an exam" form.
+FILE_NAMES = {'subject': '"disciplina"', 'professor': '"profesor"', 'date': '"data"', 'students': '"studenti"',
+              'duration': '"durata"', 'section': '"sectie"', 'spacing': '"spatiere"'}
+FORM_NAMES = {'subject': 'Subject', 'professor': 'Professor', 'date': 'Date', 'students': 'Students',
+              'duration': 'Duration', 'section': 'Section', 'spacing': 'Spacing'}
+# source_file of an exam added by hand (no uploaded file has this name).
+MANUAL_FILE = '(added by hand)'
+
+
+def _row(raw, source, label, date_from, date_to, error, names=FILE_NAMES):
+    """One exam from {field: raw value}, or None after reporting each problem
+    through ``error(message)``."""
+    ok = True
+
+    def fail(message):
+        nonlocal ok
+        ok = False
+        error(message)
+
+    subject = str(raw.get('subject') or '').strip()
+    professor = str(raw.get('professor') or '').strip()
+    groups = [g.strip() for g in _GROUP_SPLIT.split(str(raw.get('groups') or '')) if g.strip()]
+    if not subject:
+        fail(f'Missing {names["subject"]}.')
+    if not professor:
+        fail(f'Missing {names["professor"]}.')
+    day = _parse_date(raw.get('date'))
+    if day is None:
+        fail(f'{names["date"]} must be YYYY-MM-DD or DD.MM.YYYY, not "{raw.get("date") or ""}".')
+    elif not date_from <= day <= date_to:
+        fail(f'{day.isoformat()} is outside the session ({date_from.isoformat()} – {date_to.isoformat()}).')
+    students = _int(raw.get('students'))
+    if students is None or students <= 0:
+        fail(f'{names["students"]} must be a whole number above 0.')
+    duration = MAX_DURATION if raw.get('duration') in (None, '') else _int(raw.get('duration'))
+    if duration is None or not 1 <= duration <= MAX_DURATION:
+        fail(f'{names["duration"]} must be 1–{MAX_DURATION} minutes (one booking interval).')
+    section = parse_section(raw.get('section'))
+    if section is False:
+        fail(f'{names["section"]} is romana (RO) or engleza (EN), or empty for a faculty with one section.')
+    spacing = 0 if raw.get('spacing') in (None, '') else _int(raw.get('spacing'))
+    if spacing not in SPACINGS:
+        fail(f'{names["spacing"]} is the number of empty seats between students: 0, 1 or 2.')
+    if not ok:
+        return None
+    code = str(raw.get('code') or '').strip()
+    series = series_name(raw.get('series'), raw.get('specialization'), raw.get('year'), source, section)
+    return {
+        'key': exam_key(code, subject, professor, groups, series), 'code': code or None,
+        'subject': subject, 'professor': professor, 'series': series, 'groups': groups,
+        'students': students, 'duration': duration, 'spacing': spacing,
+        'date': day.isoformat(), 'specialization': str(raw.get('specialization') or '').strip() or None,
+        'year': str(raw.get('year') or '').strip() or None, 'section': section,
+        'source_file': source, 'row': label,
+    }
+
+
 def parse_file(filename, content, date_from, date_to):
     """Return (rows, errors). ``rows`` is empty whenever ``errors`` is not."""
     errors, rows, info = [], [], {}
@@ -228,47 +286,35 @@ def parse_file(filename, content, date_from, date_to):
         for field in FILE_FIELDS:          # the zone above the table, unless the row says otherwise
             if not str(raw[field] or '').strip() and field in info:
                 raw[field] = info[field]
-
-        def error(message):
-            errors.append({'file': filename, 'row': label, 'message': message})
-
-        subject = str(raw['subject'] or '').strip()
-        professor = str(raw['professor'] or '').strip()
-        groups = [g.strip() for g in _GROUP_SPLIT.split(str(raw['groups'] or '')) if g.strip()]
-        if not subject:
-            error('Missing "disciplina".')
-        if not professor:
-            error('Missing "profesor".')
-        day = _parse_date(raw['date'])
-        if day is None:
-            error(f'"data" must be YYYY-MM-DD or DD.MM.YYYY, not "{raw["date"] or ""}".')
-        elif not date_from <= day <= date_to:
-            error(f'{day.isoformat()} is outside the session ({date_from.isoformat()} – {date_to.isoformat()}).')
-        students = _int(raw['students'])
-        if students is None or students <= 0:
-            error('"studenti" must be a whole number above 0.')
-        duration = MAX_DURATION if raw['duration'] in (None, '') else _int(raw['duration'])
-        if duration is None or not 1 <= duration <= MAX_DURATION:
-            error(f'"durata" must be 1–{MAX_DURATION} minutes (one booking interval).')
-        section = parse_section(raw['section'])
-        if section is False:
-            error('"sectie" is romana (RO) or engleza (EN), or empty for a faculty with one section.')
-        spacing = 0 if raw['spacing'] in (None, '') else _int(raw['spacing'])
-        if spacing not in SPACINGS:
-            error('"spatiere" is the number of empty seats between students: 0, 1 or 2.')
-        if errors:
-            continue
-        code = str(raw['code'] or '').strip()
-        series = series_name(raw['series'], raw['specialization'], raw['year'], filename, section)
-        rows.append({
-            'key': exam_key(code, subject, professor, groups, series), 'code': code or None,
-            'subject': subject, 'professor': professor, 'series': series, 'groups': groups,
-            'students': students, 'duration': duration, 'spacing': spacing,
-            'date': day.isoformat(), 'specialization': str(raw['specialization'] or '').strip() or None,
-            'year': str(raw['year'] or '').strip() or None, 'section': section,
-            'source_file': filename, 'row': label,
-        })
+        row = _row(raw, filename, label, date_from, date_to,
+                   lambda message: errors.append({'file': filename, 'row': label, 'message': message}))
+        if row:
+            rows.append(row)
     return ([] if errors else rows), errors
+
+
+def manual_exam(fields, date_from, date_to, existing=()):
+    """An exam typed in the "Add an exam" form: (row, errors). ``existing``:
+    the session's exams; the same exam twice, or a series in two sections,
+    is refused as on import."""
+    errors = []
+    raw = {f: (str(fields.get(f)).strip() if fields.get(f) is not None else None) for f in COLUMNS}
+    if not raw['series']:
+        errors.append('Give the series (e.g. CTI2-A).')
+    row = _row(raw, MANUAL_FILE, 'form', date_from, date_to, errors.append, FORM_NAMES)
+    if errors or row is None:
+        return None, errors
+    same = next((e for e in existing if e['key'] == row['key']), None)
+    if same:
+        where = 'added by hand' if same['source_file'] == MANUAL_FILE else f'from {same["source_file"]}'
+        return None, [f'This exam is already in the session ({where}): same code, or same subject, '
+                      'professor and groups or series.']
+    other = next((e for e in existing if norm(e['series'] or '') == norm(row['series'])
+                  and e.get('section') != row['section']), None)
+    if other:
+        return None, [f'Series {row["series"]} is in the {_section_text(other.get("section"))}; '
+                      f'give this exam the same section, or another series.']
+    return row, []
 
 
 def parse_files(files, date_from, date_to, existing=()):
@@ -282,10 +328,17 @@ def parse_files(files, date_from, date_to, existing=()):
     names = [f.get('filename') or 'file' for f in files]
     for name in {n for n in names if names.count(n) > 1}:
         errors.append({'file': name, 'row': None, 'message': 'The same file name was given twice.'})
+    if MANUAL_FILE in names:
+        errors.append({'file': MANUAL_FILE, 'row': None, 'message': 'Give the file another name.'})
     seen = {}
-    replaced = set(names)
-    kept = [e for e in existing if e['source_file'] not in replaced]
     sections = {}                       # series -> (section, file): one series, one section
+    replaced = set(names)
+    # Exams added by hand are not duplicates: a file listing one takes it over
+    # (it keeps its id, fixed place and booking; see store.apply_import).
+    kept = [e for e in existing if e['source_file'] not in replaced and e['source_file'] != MANUAL_FILE]
+    for exam in existing:
+        if exam['source_file'] == MANUAL_FILE:
+            sections.setdefault(norm(exam['series'] or ''), (exam.get('section'), 'added by hand'))
     for exam in kept:
         seen[exam['key']] = (exam['source_file'], None)
         sections.setdefault(norm(exam['series'] or ''), (exam.get('section'), exam['source_file']))

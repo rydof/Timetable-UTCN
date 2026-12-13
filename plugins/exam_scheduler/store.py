@@ -297,6 +297,19 @@ def set_rooms_faculty(conn, room_ids, faculty, on=True):
             set_room_faculty(conn, rid, faculty, False)
 
 
+def drop_unscheduled(conn, session_id, exam_id):
+    """The exam has a place now: the last run's "could not place it" no longer holds."""
+    row = conn.execute('SELECT last_run FROM exam_sessions WHERE id = ?', (session_id,)).fetchone()
+    if not row or not row['last_run']:
+        return
+    run = json.loads(row['last_run'])
+    if isinstance(run.get('unscheduled'), list):
+        kept = [u for u in run['unscheduled'] if u.get('exam_id') != exam_id]
+        if len(kept) != len(run['unscheduled']):
+            run['unscheduled'] = kept
+            conn.execute('UPDATE exam_sessions SET last_run = ? WHERE id = ?', (json.dumps(run), session_id))
+
+
 def _sync_last_run(conn, session_id):
     """Prune deleted exams (and dropped assignment changes) from last_run."""
     row = conn.execute('SELECT last_run FROM exam_sessions WHERE id = ?', (session_id,)).fetchone()
@@ -607,6 +620,27 @@ def apply_import(conn, session_id, rows_by_file):
     return plan
 
 
+def add_exam(conn, session_id, row):
+    """One exam added by hand (``importer.manual_exam``); returns its id."""
+    exam_id = conn.execute("""INSERT INTO exam_exams (code, subject, professor, series, groups_json, students,
+                              duration, spacing, date, specialization, year, source_file, section, session_id, key)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           (row['code'], row['subject'], row['professor'], row['series'], json.dumps(row['groups']),
+                            row['students'], row['duration'], row['spacing'], row['date'], row['specialization'],
+                            row['year'], row['source_file'], row['section'], session_id, row['key'])).lastrowid
+    return exam_id
+
+
+def remove_exam(conn, session_id, exam_id):
+    """Delete one exam of the session, with its fixed place, draft place and
+    booking (the room is released). False when it is not in the session."""
+    if not conn.execute('SELECT 1 FROM exam_exams WHERE id = ? AND session_id = ?', (exam_id, session_id)).fetchone():
+        return False
+    delete_exam(conn, exam_id)
+    _sync_last_run(conn, session_id)
+    return True
+
+
 def delete_exam(conn, exam_id):
     for table in ('exam_pins', 'exam_assignments', 'exam_bookings'):
         conn.execute(f'DELETE FROM {table} WHERE exam_id = ?', (exam_id,))
@@ -881,13 +915,19 @@ def confirm(conn, session, by=None, blocked=None):
 
 
 def retract(conn, session, exam_ids=None):
-    """Remove this faculty's bookings for the session (all, or the given exams)."""
-    query = """DELETE FROM exam_bookings WHERE faculty_code = ? AND exam_id IN
-               (SELECT id FROM exam_exams WHERE session_id = ?)"""
+    """Remove this faculty's bookings for the session (all, or the given exams).
+
+    Each released exam stays in the plan as a draft, in the place it had
+    booked, until the planner runs again."""
+    where = 'faculty_code = ? AND exam_id IN (SELECT id FROM exam_exams WHERE session_id = ?)'
     params = [session['faculty_code'], session['id']]
     if exam_ids is not None:
         if not exam_ids:
             return 0
-        query += f' AND exam_id IN ({",".join("?" * len(exam_ids))})'
+        where += f' AND exam_id IN ({",".join("?" * len(exam_ids))})'
         params += list(exam_ids)
-    return conn.execute(query, params).rowcount
+    conn.execute(f"""INSERT INTO exam_assignments (exam_id, date, slot, room_id)
+                     SELECT exam_id, date, slot, room_id FROM exam_bookings WHERE {where}
+                     ON CONFLICT(exam_id) DO UPDATE SET date = excluded.date, slot = excluded.slot,
+                     room_id = excluded.room_id""", params)
+    return conn.execute(f'DELETE FROM exam_bookings WHERE {where}', params).rowcount

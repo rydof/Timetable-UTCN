@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from . import store
 from .availability import blocked_slots
 from .model import Exam, Problem, Room, norm, room_display, series_unit
-from .solver import compare, solve
+from .solver import _clash, compare, room_problems, solve
 
 
 def exam_units(rows):
@@ -102,3 +102,68 @@ def run(conn, session, inventory, payload, now=None, time_limit=5.0):
     }
     store.save_run(conn, session['id'], result.placements, summary)
     return summary
+
+
+def place_now(conn, session, exam_id, inventory, payload, now=None):
+    """After a fix (pin) of one exam: put its draft where the fix says when
+    that place is free, without a planning run.
+
+    The place is the fixed interval and room; what the fix leaves open comes
+    from the current draft when it is still free there, else from the free
+    ones (favourite rooms first, then the closest fit). Checked like a run:
+    room size and length, the timetable, other faculties' bookings, the
+    professor's other bookings, and clashes with the session's other exams in
+    their current places (same groups, professor or room).
+
+    Returns {'moved': bool, 'slot', 'room_id', 'conflicts': [reasons]}; with
+    conflicts the draft is left as it was (a run is needed).
+    """
+    problem = build_problem(conn, session, inventory, payload, now)
+    exam = problem.exam(exam_id)
+    pin = problem.pins.get(exam_id)
+    if exam is None or pin is None or exam_id in problem.locked:
+        return {'moved': False, 'conflicts': []}
+    current = problem.previous.get(exam_id) or (None, None)
+    pin_slot, pin_room = pin
+    favorites = problem.favorites.get(exam_id) or set()
+
+    def first(preferred, others):
+        return ([preferred] if preferred else []) + [o for o in others if o != preferred]
+
+    slots = [pin_slot] if pin_slot else first(current[0], problem.slots)
+    by_fit = sorted(problem.rooms, key=lambda r: (r.id not in favorites,
+                                                  (r.capacity or 0) < exam.seats, r.capacity or 0))
+    rooms = [pin_room] if pin_room else first(current[1], [r.id for r in by_fit])
+    others = []
+    for other in problem.exams:
+        place = problem.locked.get(other.id) or problem.previous.get(other.id)
+        if other.id != exam_id and other.day == exam.day and place:
+            others.append((other, place))
+
+    def problems(slot, room_id):
+        reasons = room_problems(problem, exam, slot, room_id)
+        for other, (other_slot, other_room) in others:
+            if other_slot == slot:
+                what = _clash(exam, other, room_id, other_room)
+                if what:
+                    reasons.append(f'Clashes with "{other.subject}" in {slot} ({what}).')
+        return reasons
+
+    for slot in slots:
+        for room_id in rooms:
+            if problems(slot, room_id):
+                continue
+            moved = (slot, room_id) != tuple(current)
+            if moved:
+                conn.execute("""INSERT INTO exam_assignments (exam_id, date, slot, room_id) VALUES (?, ?, ?, ?)
+                                ON CONFLICT(exam_id) DO UPDATE SET date = excluded.date, slot = excluded.slot,
+                                room_id = excluded.room_id""", (exam_id, exam.day.isoformat(), slot, room_id))
+                store.drop_unscheduled(conn, session['id'], exam_id)
+            return {'moved': moved, 'slot': slot, 'room_id': room_id, 'conflicts': []}
+    slot = slots[0] if slots else None
+    room_id = rooms[0] if rooms else None
+    conflicts = problems(slot, room_id) if slot and room_id else []
+    if not conflicts:
+        conflicts = [f'No faculty room is free in {pin_slot} with the seats it needs.' if pin_slot
+                     else 'The room is not free in any interval that day.']
+    return {'moved': False, 'slot': slot, 'room_id': room_id, 'conflicts': conflicts}

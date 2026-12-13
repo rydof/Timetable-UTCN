@@ -10,6 +10,7 @@ import {
   groupsText,
   periodText,
   placeOf,
+  placedMessage,
   plural,
   seatsOf,
   sessionSteps,
@@ -212,8 +213,11 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
   const actions = {
     pin: async (exam, slot, roomId) => {
       const res = await act(`/exams/${exam.id}/pin`, { slot, room_id: roomId }, 'pin')
-      if (res.ok) setDetail(res.data)
-      else setMessage({ error: true, text: res.data?.error || 'The exam could not be fixed.' })
+      if (res.ok) {
+        setDetail(res.data)
+        const said = placedMessage(exam.subject, res.data.placed, roomName)
+        if (said) setMessage(said)
+      } else setMessage({ error: true, text: res.data?.error || 'The exam could not be fixed.' })
     },
     retract: async (examIds, subject) => {
       const ok = await ask(
