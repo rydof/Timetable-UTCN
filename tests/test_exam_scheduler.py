@@ -847,6 +847,32 @@ def test_demo_database_keeps_changes_across_restarts(tmp_path):
     assert next(r for r in fresh['rooms'] if r['id'] == room['id'])['capacity'] != 7
 
 
+def test_demo_real_mode_plans_on_the_timetables_rooms_and_shows_its_timetable(tmp_path):
+    """--real: rooms and occupancy come from the Timetable (a stand-in here);
+    sample rooms with a real calendar keep their capacity and faculties."""
+    from types import SimpleNamespace
+    from plugins.exam_scheduler import demo
+    real = [{'email': samples.REAL_ROOMS['ac-40@campus.example'], 'url': 'https://example.test/40.ics',
+             'name': 'UTCN - AC Bar - Sala 40', 'room': '40', 'building': 'AC Bar', 'enabled': 1},
+            {'email': 'utcn_room_other@campus.utcluj.ro', 'url': 'https://example.test/o.ics',
+             'name': 'UTCN - Other', 'room': 'O', 'building': 'X', 'enabled': 1}]
+    asked = []
+    timetable_app = Flask('timetable')
+    timetable_app.add_url_rule('/calendars.json', 'calendars', lambda: {'real': True})
+    timetable = SimpleNamespace(
+        app=timetable_app, _room_inventory_for_plugins=lambda: real,
+        _availability_for_plugins=lambda start, end: asked.append((start, end)) or {'calendars': {}, 'events': []})
+    client = demo.create_app(tmp_path / 'real.db', timetable=timetable).test_client()
+    rooms = {r['email']: r for r in client.get(B + '/rooms').get_json()['rooms']}
+    assert set(rooms) == {r['email'] for r in real}
+    assert (rooms[real[0]['email']]['capacity'], rooms[real[0]['email']]['faculties']) == (150, ['AC'])
+    assert rooms['utcn_room_other@campus.utcluj.ro']['capacity'] is None
+    assert client.get('/calendars.json').get_json() == {'real': True}
+    services = client.application.extensions['timetable_services']
+    services['room_availability'](date(2027, 1, 25), date(2027, 1, 31))
+    assert asked == [(date(2027, 1, 25), date(2027, 1, 31))]
+
+
 # ── The demo's real-data scenarios (demo_files/README.md) ────────────────
 
 def sample_client(tmp_path, sample_set):

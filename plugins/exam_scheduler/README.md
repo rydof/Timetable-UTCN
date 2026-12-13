@@ -24,7 +24,9 @@ a separate small Flask server, not the Timetable: the same plugin and the
 same built frontend, but with **no login** (every request counts as admin),
 a simulated timetable built from the sample rooms, *Load demo files* to
 import the sample series, and its own database under `data/`. The other tabs
-are empty. Run it on your own machine only (it listens on `127.0.0.1`).
+are empty. With `--real` it plans on the Timetable's real room calendars
+instead. Run it on your own machine only (it listens on `127.0.0.1` and
+answers only to `localhost`).
 
 **Changes to the Timetable itself.** Only the hooks: `plugins/__init__.py`
 (the backend loader: each subpackage with a Flask `blueprint` is mounted under
@@ -289,6 +291,8 @@ cd frontend && npm ci && npm run build && cd ..
 python -m plugins.exam_scheduler.demo                   # http://127.0.0.1:5050/?tab=exams
 python -m plugins.exam_scheduler.demo --set scenarios   # the four scenarios only
 python -m plugins.exam_scheduler.demo --fresh           # start over from the sample data
+python -m plugins.exam_scheduler.demo --real            # the real UTCN room calendars (Linux)
+python -m plugins.exam_scheduler.demo --real --import   # ... imported again from Outlook
 ```
 
 Two sample sets, each with its own database kept between restarts (rooms,
@@ -307,6 +311,19 @@ faculty's files:
   `demo_files/README.md`: a 75 and a 60 in the same interval; an exam that
   fits no room; closing a room; a series split in two short parts and one in
   two long ones.
+
+**`--real`** (`data/exam-demo-real.db`) replaces the simulated timetable with
+the Timetable's own: every room of `config/Rooms_PUBLISHER_HTML-ICS(in).csv`,
+and its occupancy read by `app.py` exactly as on the site. The first run (and
+every `--import`) runs the Timetable's setup: the CSV into `data/app.db`, then
+a full import of every calendar from Outlook into `playwright_captures/` (a few
+minutes, in the background; log in `playwright_captures/extract_stdout.txt`;
+*Run* refuses until it ends). The 11 rooms of the **full** set that have a real
+calendar (`samples.REAL_ROOMS`) start with its capacities and faculties; the
+others have none until set on the Rooms screen, so the planner does not use
+them. Architecture's sample rooms have no real calendar, so FAU exams stay
+unplaced until FAU is given rooms. The Schedule and Live tabs show the real
+timetable. Linux only, like the Timetable (file locks).
 
 ## Files
 

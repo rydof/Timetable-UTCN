@@ -167,6 +167,40 @@ FULL = SampleSet(
 
 DEMO = FULL
 
+# The FULL rooms that have a real calendar in the publisher CSV
+# (config/Rooms_PUBLISHER_HTML-ICS(in).csv), for the demo's --real mode. The
+# others (D21, D04, BT 3.03, BT 3.05 and the four FAU rooms) have none.
+REAL_ROOMS = {
+    'ac-40@campus.example': 'utcn_room_ac_bar_40@campus.utcluj.ro',
+    'ac-d01@campus.example': 'utcn_room_ac_doro_d01@campus.utcluj.ro',
+    'ac-356@campus.example': 'utcn_room_ac_bar_356@campus.utcluj.ro',
+    'ac-26b@campus.example': 'utcn_room_ac_bar_26b@campus.utcluj.ro',
+    'p03@campus.example': 'utcn_room_ac_bar_p03@campus.utcluj.ro',
+    'aula-instalatii@campus.example': 'utcn_room_insta_blvd_aula@campus.utcluj.ro',
+    'ie-p02@campus.example': 'utcn_room_ie_bar_p02@campus.utcluj.ro',
+    'ie-d22@campus.example': 'utcn_room_ie_bar_d22@campus.utcluj.ro',
+    'ie-h21@campus.example': 'utcn_room_ie_bar_h21@campus.utcluj.ro',
+    'ie-318@campus.example': 'utcn_room_ie_bar_318@campus.utcluj.ro',
+    'ie-bt302@campus.example': 'utcn_room_ie_bar_bt-302@campus.utcluj.ro',
+}
+
+
+def seed_real(conn, inventory, sample_set=FULL):
+    """The Timetable's real rooms; those in REAL_ROOMS get the sample capacity
+    and faculty list, the others are left for the Rooms screen.
+
+    Only into an empty database: what was changed since is never overwritten.
+    """
+    store.ensure_schema(conn)
+    if conn.execute('SELECT 1 FROM exam_rooms LIMIT 1').fetchone():
+        return
+    store.sync_rooms(conn, inventory)
+    for email, _, _, _, capacity, faculties in sample_set.rooms:
+        row = conn.execute('SELECT id FROM exam_rooms WHERE email = ?',
+                           (REAL_ROOMS.get(email, ''),)).fetchone()
+        if row:
+            store.update_room(conn, row['id'], capacity, faculties)
+
 
 
 def sqlite_db(path):
