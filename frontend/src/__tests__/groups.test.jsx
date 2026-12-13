@@ -250,3 +250,17 @@ it('keeps reservations out of group lists and finds the next class by activity',
   expect(screen.queryByText('30224')).toBeNull()
   expect(screen.getByRole('button', { name: 'Group 30223, Year 2' })).toBeTruthy()
 })
+
+it('gives plugin tabs the whole page, while Schedule and Groups share the timetable', () => {
+  const { container } = render(<App />)
+  const timetable = container.querySelector('.schedule-container')
+  const page = container.querySelector('.app')
+  fireEvent.click(screen.getByRole('button', { name: 'Exams' }))
+  expect(timetable.hidden).toBe(true)
+  expect(page.classList.contains('timetable-app')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Groups' }))
+  expect(timetable.hidden).toBe(false)
+  expect(page.classList.contains('timetable-app')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Schedule' }))
+  expect(timetable.hidden).toBe(false)
+})

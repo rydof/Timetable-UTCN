@@ -162,9 +162,13 @@ export default function App() {
     return <TvBoard onExit={exitTv} />
   }
 
+  // Schedule and Groups share the timetable page; Live and every plugin tab
+  // (e.g. Exams) get the whole page to themselves.
+  const timetableTab = tab === 'schedule' || tab === 'groups'
+
   return (
     <div
-      className={'app ' + (tab === 'departures' ? 'live-app' : 'timetable-app')}
+      className={'app ' + (timetableTab ? 'timetable-app' : 'live-app')}
     >
       <a href="#main-content" className="skip-link">
         Skip to timetable
@@ -246,7 +250,7 @@ export default function App() {
       </header>
 
       <main className="main" id="main-content">
-        <div className="schedule-container" hidden={tab === 'departures'}>
+        <div className="schedule-container" hidden={!timetableTab}>
           <Schedule
             showGroups={tab === 'groups'}
             onShowSchedule={() => setTab('schedule')}
