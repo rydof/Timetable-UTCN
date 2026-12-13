@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { ask } from './ConfirmDialog'
 import SessionBar from './SessionBar'
 import { href } from './examApi'
@@ -99,7 +99,25 @@ const ExamCard = React.memo(function ExamCard({ exam, room, roomName, actions, b
   )
 })
 
+const INTERVAL_COLUMN = 104 // px, as .ep-slot
+const MIN_ROOM_COLUMN = 120
+
+function RoomHeads({ rooms }) {
+  return (
+    <tr>
+      <th>Interval</th>
+      {rooms.map((r) => (
+        <th key={r.id}>
+          {r.label || r.name}
+          <span className="ep-sub">{r.capacity} seats</span>
+        </th>
+      ))}
+    </tr>
+  )
+}
+
 function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
+  const head = useRef(null)
   const placed = exams.filter(placeOf)
   const used = rooms.filter((r) => placed.some((e) => placeOf(e).room_id === r.id))
   if (!used.length)
@@ -115,6 +133,9 @@ function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
     placed
       .filter((e) => placeOf(e).slot === slot && placeOf(e).room_id === roomId)
       .sort((a, b) => (placeOf(a).sub_slot || '').localeCompare(placeOf(b).sub_slot || '') || a.id - b.id)
+  // Room columns never narrower than a card; past that the grid (and its
+  // header with it) scrolls sideways.
+  const width = { minWidth: `${INTERVAL_COLUMN + used.length * MIN_ROOM_COLUMN}px` }
   return (
     <section className="ep-day-grid" id={`ep-day-${date}`} aria-label={formatDay(date)}>
       <h4>
@@ -123,18 +144,25 @@ function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
           {placed.length} of {exams.length} exams placed
         </span>
       </h4>
-      <div className="ep-table-wrap">
-        <table className="ep-grid-table">
+      {/* The rooms stay in view while the day scrolls past: a copy of the
+          header row sticks under the page header, and follows the grid when
+          it scrolls sideways (the grid's own header is there for readers). */}
+      <div className="ep-grid-head" ref={head} aria-hidden="true">
+        <table className="ep-grid-table" style={width}>
           <thead>
-            <tr>
-              <th />
-              {used.map((r) => (
-                <th key={r.id}>
-                  {r.label || r.name}
-                  <span className="ep-sub">{r.capacity} seats</span>
-                </th>
-              ))}
-            </tr>
+            <RoomHeads rooms={used} />
+          </thead>
+        </table>
+      </div>
+      <div
+        className="ep-table-wrap ep-grid-wrap"
+        onScroll={(e) => {
+          if (head.current) head.current.scrollLeft = e.currentTarget.scrollLeft
+        }}
+      >
+        <table className="ep-grid-table" style={width}>
+          <thead className="ep-grid-head-hidden">
+            <RoomHeads rooms={used} />
           </thead>
           <tbody>
             {slots.map((slot) => (
@@ -165,10 +193,31 @@ function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
   )
 }
 
+// How far down the page's own sticky header reaches: the room headers of the
+// plan stick just below it (0 when the page has none).
+function usePageHeaderHeight() {
+  const [height, setHeight] = useState(0)
+  useEffect(() => {
+    const header = document.querySelector('.header')
+    if (!header) return undefined
+    const measure = () => {
+      const pos = window.getComputedStyle(header).position
+      setHeight(pos === 'sticky' || pos === 'fixed' ? header.getBoundingClientRect().height : 0)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver(measure)
+    observer.observe(header)
+    return () => observer.disconnect()
+  }, [])
+  return height
+}
+
 export default function ResultView({ call, detail, setDetail, sessionId, goToSession, setSessionId, setView, fixExam }) {
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState(null)
   const [invalid, setInvalid] = useState([])
+  const headerHeight = usePageHeaderHeight()
   const [conflicts, setConflicts] = useState([])
 
   if (!sessionId) {
@@ -332,7 +381,7 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
   )
 
   return (
-    <div className="ep-stack ep-result">
+    <div className="ep-stack ep-result" style={{ '--ep-sticky-top': `${headerHeight}px` }}>
       <SessionBar
         detail={detail}
         setSessionId={setSessionId}

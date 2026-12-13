@@ -106,6 +106,9 @@ sessions.
    clashes, the fix is saved, the draft stays and the reasons are shown: run
    the planner to rearrange.
 3. **Plan**: Run, Confirm (reserve the rooms), Retract, Export CSV.
+   The day grids keep their room names in view: the header row sticks under
+   the page header while a long day scrolls past, and follows the grid when it
+   scrolls sideways (room columns are at least 120 px wide).
    Confirm and Retract ask first, saying what will happen. A retracted exam
    stays in the plan as a draft in the place it had booked. *Fix* keeps an exam
    where it is on the next runs, only in your plan; *Confirm* books the room in

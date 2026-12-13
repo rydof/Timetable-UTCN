@@ -2056,3 +2056,79 @@ a.ep-chip {
   color: var(--accent);
   background: var(--accent-bg);
 }
+
+/* ── Plan grid: the rooms stay in view while a long day scrolls past ──────
+   .ep-grid-head is a copy of the header row (aria-hidden) that sticks under
+   the page's own header; ResultView sets --ep-sticky-top and keeps it in
+   step with the grid when the grid scrolls sideways. The grid's own header
+   row stays for screen readers but takes no room on screen. */
+.ep-grid-head {
+  position: sticky;
+  top: var(--ep-sticky-top, 0px);
+  z-index: 5;
+  overflow: hidden;
+  border-radius: var(--radius) var(--radius) 0 0;
+  box-shadow: 0 2px 4px -2px rgba(0, 0, 0, 0.12);
+}
+.ep-grid-head .ep-grid-table {
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.ep-grid-head .ep-grid-table th {
+  background: var(--surface);
+}
+.ep-grid-head .ep-grid-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  color: transparent;
+}
+.ep-grid-wrap .ep-grid-table {
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.ep-grid-head-hidden th {
+  height: 0;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border: 0 !important;
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+}
+.ep-grid-head-hidden th .ep-sub {
+  display: none;
+}
+.ep-grid-wrap .ep-grid-table .ep-slot {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+@media print {
+  .ep-grid-head {
+    position: static;
+    box-shadow: none;
+  }
+}
+/* A card never spills out of its room column (which would make the grid
+   scroll sideways out of step with its rooms): long words and the exact
+   interval wrap inside it. */
+.ep-grid-table td {
+  min-width: 0;
+}
+.ep-exam-card {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.ep-exam-card .ep-badge,
+.ep-exam-card .ep-legend-draft,
+.ep-exam-card .ep-sub-slot {
+  white-space: nowrap;
+}
+.ep-exam-card .ep-card-title {
+  flex-wrap: wrap;
+}
+.ep-exam-card .ep-card-title > * {
+  min-width: 0;
+}
