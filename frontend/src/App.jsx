@@ -164,7 +164,7 @@ export default function App() {
 
   return (
     <div
-      className={'app ' + (tab === 'schedule' ? 'timetable-app' : 'live-app')}
+      className={'app ' + (tab === 'departures' ? 'live-app' : 'timetable-app')}
     >
       <a href="#main-content" className="skip-link">
         Skip to timetable
@@ -200,6 +200,13 @@ export default function App() {
               <Icon name="calendar" size={16} /> Schedule
             </button>
             <button
+              onClick={() => setTab('groups')}
+              className={'nav-btn ' + (tab === 'groups' ? 'active' : '')}
+              aria-pressed={tab === 'groups'}
+            >
+              <Icon name="groups" size={17} /> Groups
+            </button>
+            <button
               onClick={() => setTab('departures')}
               className={'nav-btn ' + (tab === 'departures' ? 'active' : '')}
               aria-pressed={tab === 'departures'}
@@ -218,7 +225,7 @@ export default function App() {
             ))}
             <button
               onClick={enterTv}
-              className="nav-btn"
+              className="nav-btn display-btn"
               title="Full-screen campus display mode"
             >
               <Icon name="display" size={16} /> <span>Display</span>
@@ -239,8 +246,11 @@ export default function App() {
       </header>
 
       <main className="main" id="main-content">
-        <div className="schedule-container" hidden={tab !== 'schedule'}>
-          <Schedule />
+        <div className="schedule-container" hidden={tab === 'departures'}>
+          <Schedule
+            showGroups={tab === 'groups'}
+            onShowSchedule={() => setTab('schedule')}
+          />
         </div>
         {tab === 'departures' && <Departures />}
         {plugins.map(
