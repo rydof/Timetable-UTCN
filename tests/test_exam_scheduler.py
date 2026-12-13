@@ -1010,7 +1010,7 @@ def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
     assert {s['faculty_code'] for s in data['sessions']} == {'AC', 'IE'}
     response = client.get(B + '/overview.csv?only=AC')
     text = response.get_data(as_text=True)
-    assert response.status_code == 200 and 'filename="exams-AC.csv"' in response.headers['Content-Disposition']
+    assert response.status_code == 200 and 'filename="AC exams.csv"' in response.headers['Content-Disposition']
     header, first = read_csv(response)[:2]
     assert header[:8] == ['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala']
     assert first[:2] == ['AC', 'CTI2-A'] and first[5] == '2027-01-25' and 'not planned yet' in first
@@ -1051,18 +1051,24 @@ def test_overview_export_is_named_after_its_filters(client):
         disposition = client.get(B + '/overview.csv' + query).headers['Content-Disposition']
         return disposition.split('filename="')[1].rstrip('"')
 
-    assert name() == 'all-exams.csv'
-    assert name('?from=2027-01-25') == 'all-exams-2027-01-25.csv'
-    assert name('?from=2027-01-25&to=2027-01-29') == 'all-exams-2027-01-25-to-2027-01-29.csv'
-    assert name('?only=AC&section=en&spec=Calculatoare&year=2&series=CTI2-A&status=planned'
-                '&q=Algoritmi%20Popescu&from=2027-01-25') == \
-        'exams-AC-EN-Calculatoare-year-2-CTI2-A-draft-search-Algoritmi-Popescu-2027-01-25.csv'
-    assert name('?spec=-&year=-&section=-') == 'exams-no-section-no-specialization-no-year.csv'
-    assert name('?spec=Inginerie%20%C8%99i%20Management') == 'exams-Inginerie-si-Management.csv'
-    assert name('?status=bogus') == 'all-exams.csv'
+    assert name() == 'All exams.csv'
+    assert name('?from=2027-01-25') == 'All exams - from 2027-01-25.csv'
+    assert name('?from=2027-01-25&to=2027-01-29') == 'All exams - 2027-01-25 to 2027-01-29.csv'
+    assert name('?only=AC&from=2027-01-25') == 'AC exams - from 2027-01-25.csv'
+    assert name('?only=AC&spec=Calculatoare&year=2&section=en&status=planned&from=2027-01-25') == \
+        'AC exams - Calculatoare, Year 2, English - draft - from 2027-01-25.csv'
+    # The series already says the specialization, year and section.
+    assert name('?only=AC&section=en&spec=Calculatoare&year=2&series=CTI2-A&status=confirmed') == \
+        'AC exams - CTI2-A - confirmed.csv'
+    assert name('?q=Algoritmi%20Popescu') == 'Exams - matching Algoritmi Popescu.csv'
+    assert name('?q=' + '%20'.join(['programare'] * 6)) == 'Exams - matching programare programare.csv'
+    assert name('?spec=-&year=-&section=-') == 'Exams - no specialization, no year, no section.csv'
+    assert name('?spec=Inginerie%20%C8%99i%20Management') == 'Exams - Inginerie si Management.csv'
+    assert name('?q=a/b:c%3F') == 'Exams - matching a b c.csv'
+    assert name('?status=bogus') == 'All exams.csv'
     period = call(client, '', '/overview')[1]['periods'][0]
-    expected = period['name'] or f"{period['date_from']}-to-{period['date_to']}"
-    assert name(f"?period={period['id']}&only=AC") == f"exams-AC-{expected.replace(' ', '-')}.csv"
+    expected = period['name'] or f"{period['date_from']} to {period['date_to']}"
+    assert name(f"?period={period['id']}&only=AC&status=unscheduled") == f'AC exams - not scheduled - {expected}.csv'
 
 
 def test_sessions_can_be_named_and_renamed(client):

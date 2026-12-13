@@ -702,52 +702,66 @@ def overview():
 
 
 def _name_part(text):
-    """``text`` as a piece of a file name: ASCII letters, digits and dashes."""
+    """``text`` made safe for a file name: plain ASCII letters (no accents),
+    none of the characters Windows refuses, single spaces."""
     text = unicodedata.normalize('NFKD', str(text or ''))
-    text = ''.join(c for c in text if not unicodedata.combining(c))
-    return re.sub(r'[^A-Za-z0-9]+', '-', text).strip('-')
+    text = ''.join(c for c in text if not unicodedata.combining(c)).encode('ascii', 'ignore').decode()
+    return ' '.join(re.sub(r'[\\/:*?"<>|]+', ' ', text).split())
 
 
-STATUS_FILE_NAME = {'confirmed': 'confirmed', 'planned': 'draft', 'unscheduled': 'not-scheduled',
-                    'not_planned': 'not-planned'}
+STATUS_FILE_NAME = {'confirmed': 'confirmed', 'planned': 'draft', 'unscheduled': 'not scheduled',
+                    'not_planned': 'not planned'}
+SECTION_FILE_NAME = {'RO': 'Romanian', 'EN': 'English'}
 
 
 def _overview_filename(conn):
-    """The export's file name, from the filters of the query: every exam of
-    the period is 'all-exams-<period>.csv'; a narrowed export names each
-    filter, e.g. 'exams-AC-EN-CTI-year-2-CTI2-B-confirmed-2027-01-25.csv'."""
+    """The export's file name, read like a title: who, which, when.
+
+    'All exams - from 2027-01-25.csv' with no filter;
+    'AC exams - Calculatoare, Year 2, English - draft - Winter session.csv'.
+    A series already fixes the specialization, year and section, so with a
+    series only the series is named; a search keeps its first words.
+    """
     args = request.args
     start, end, code = _overview_args()
 
     def arg(key):
         return (args.get(key) or '').strip()
 
-    def missing_or(value, label):          # '-' is the token for "none given"
-        return f'no-{label}' if value == store.NO_SPECIALIZATION else value
+    def given(value, text, missing):     # '-' is the token for "none given"
+        return missing if value == store.NO_SPECIALIZATION else text
 
-    filters = []
-    if code:
-        filters.append(code)
-    if arg('section'):
-        filters.append(missing_or(arg('section').upper(), 'section'))
-    if arg('spec'):
-        filters.append(missing_or(arg('spec'), 'specialization'))
-    if arg('year'):
-        filters.append('no-year' if arg('year') == store.NO_SPECIALIZATION else f'year-{arg("year")}')
+    who = []
     if arg('series'):
-        filters.append(arg('series'))
+        who.append(arg('series'))
+    else:
+        if arg('spec'):
+            who.append(given(arg('spec'), arg('spec'), 'no specialization'))
+        if arg('year'):
+            who.append(given(arg('year'), f'Year {arg("year")}', 'no year'))
+        if arg('section'):
+            section = arg('section').upper()
+            who.append(given(section, SECTION_FILE_NAME.get(section, section), 'no section'))
+    which = []
     if args.get('status') in STATUS_FILE_NAME:
-        filters.append(STATUS_FILE_NAME[args['status']])
+        which.append(STATUS_FILE_NAME[args['status']])
     if arg('q'):
-        filters.append('search-' + arg('q'))
+        words = _name_part(arg('q'))
+        if len(words) > 30:
+            words = words[:30].rsplit(' ', 1)[0]
+        which.append(f'matching {words}')
+
     period = store.get_period(conn, args.get('period', type=int)) if args.get('period', type=int) else None
     if period:
-        when = period['name'] or f'{period["date_from"]}-to-{period["date_to"]}'
+        when = period['name'] or f'{period["date_from"]} to {period["date_to"]}'
+    elif start and end:
+        when = f'{start} to {end}'
     else:
-        when = '-to-'.join(d for d in (start, end) if d)
-    parts = [p for p in (_name_part(f) for f in filters + [when]) if p]
-    name = '-'.join(['exams' if filters else 'all-exams'] + parts)
-    return name[:150].rstrip('-') + '.csv'
+        when = f'from {start}' if start else ''
+
+    head = f'{code} exams' if code else ('Exams' if who or which else 'All exams')
+    parts = [head, ', '.join(who)] + which + [when]
+    return ' - '.join(p for p in (_name_part(x) for x in parts) if p) + '.csv'
 
 
 @blueprint.get('/overview.csv')
