@@ -40,14 +40,17 @@ function respond(status, body) {
   return Promise.resolve({ ok: status < 300, status, json: async () => body })
 }
 
-function server(routes = {}) {
+function server(routes = {}, { canName = true } = {}) {
   return vi.fn((url, options = {}) => {
     const path = url.replace('/api/plugins/exam_scheduler', '')
     const key = `${options.method || 'GET'} ${path}`
     if (routes[key]) return routes[key](options)
     if (path === '/session') return respond(200, { csrf_token: 't' })
     if (path === '/config')
-      return respond(200, { faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: detail.slots, demo: false })
+      return respond(200, {
+        faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }], slots: detail.slots,
+        demo: false, can_name_sessions: canName
+      })
     if (path === '/sessions/5') return respond(200, detail)
     if (path === '/sessions') return respond(200, { sessions: [] })
     if (path === '/periods') return respond(200, { periods: [] })
@@ -561,6 +564,13 @@ describe('session names', () => {
     expect(await screen.findByText('Sesiune de iarna AC')).toBeTruthy()
     expect(JSON.parse(rename.mock.calls[0][0].body)).toEqual({ name: 'Sesiune de iarna AC' })
   })
+
+  it('offers no rename to a secretary: only the platform administrator names sessions', async () => {
+    vi.stubGlobal('fetch', server({}, { canName: false }))
+    render(<ExamsApp />)
+    await screen.findByText('Algorithms')
+    expect(screen.queryByRole('button', { name: 'Rename the session' })).toBeNull()
+  })
 })
 
 describe('all exams: specialization and series filters', () => {
@@ -848,6 +858,33 @@ describe('managing sessions', () => {
     expect(await within(dialog).findByText('Renamed to Sesiune Vara for every faculty.')).toBeTruthy()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('lets a secretary create a session but not name or rename one', async () => {
+    let periods = [{
+      id: 3, name: 'Sesiunea de iarnă 2027', date_from: '2027-01-25', date_to: '2027-01-29', session_id: null,
+      exams: 0, confirmed: 0, faculties: []
+    }]
+    const created = { id: 4, name: null, date_from: '2027-06-14', date_to: '2027-06-18', faculties: [] }
+    const create = vi.fn(() => {
+      periods = [created, ...periods]
+      return respond(200, { period: created, periods })
+    })
+    vi.stubGlobal('fetch', server({ 'GET /periods': () => respond(200, { periods }), 'POST /periods': create },
+      { canName: false }))
+    render(<ExamsApp />)
+    await screen.findByText('Which faculty are you planning for?')
+    fireEvent.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    const dialog = screen.getByRole('dialog', { name: 'Exam sessions' })
+    await within(dialog).findByText(/Sesiunea de iarnă 2027/)
+    expect(within(dialog).queryByRole('button', { name: /^Rename/ })).toBeNull()
+    expect(within(dialog).queryByLabelText('Session name')).toBeNull()
+    for (let i = 0; i < 6; i++) fireEvent.click(within(dialog).getByRole('button', { name: 'Next month' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Mon 14 Jun 2027/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Fri 18 Jun 2027/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: /Create the session/ }))
+    expect(await within(dialog).findByText(/created\. Every faculty finds it/)).toBeTruthy()
+    expect(JSON.parse(create.mock.calls[0][0].body)).toEqual({ date_from: '2027-06-14', date_to: '2027-06-18' })
   })
 })
 

@@ -5,6 +5,8 @@ token from GET /session. The host provides, via
 ``app.extensions['timetable_services']``:
 
   is_admin(), csrf_valid(), csrf_token()
+  is_platform_admin()           -> True for the platform administrator, the only
+                                   one who may name sessions (absent: nobody may)
   db()                          -> context manager yielding a sqlite3 connection
   room_inventory()              -> [{email, url, name, room, building, enabled}]
   room_availability(start, end) -> /availability-data.json payload (raises if unknown)
@@ -30,6 +32,7 @@ blueprint = Blueprint('exam_scheduler', __name__)
 MAX_SESSION_DAYS = 62
 MAX_IMPORT_FILES = 100
 MAX_IMPORT_BYTES = 2 * 1024 * 1024
+MAX_IDS = 5000          # ids in one request (SQLite caps the parameters of a query)
 
 
 def _services():
@@ -50,6 +53,28 @@ def _body():
 
 def _error(message, status=400, **extra):
     return jsonify(error=message, **extra), status
+
+
+def _is_id(value):
+    """A JSON whole number used as a database id (true/false are not ids)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _id_list(value):
+    """A JSON list of ids of a size one query can hold."""
+    return isinstance(value, list) and len(value) <= MAX_IDS and all(_is_id(i) for i in value)
+
+
+def can_name_sessions():
+    """Only the platform administrator names shared sessions; secretaries do not.
+
+    The host decides who that is (``is_platform_admin``); without it nobody may.
+    """
+    check = _services().get('is_platform_admin')
+    return bool(check and check())
+
+
+NAMING_FORBIDDEN = 'Only the platform administrator can name or rename a session.'
 
 
 def current_faculty(conn):
@@ -104,7 +129,7 @@ def config():
         if not conn.execute('SELECT 1 FROM exam_rooms LIMIT 1').fetchone():
             _sync_rooms(conn)
         return jsonify(faculties=store.faculties(conn), slots=store.get_slots(conn),
-                       demo=bool(_services().get('demo')))
+                       demo=bool(_services().get('demo')), can_name_sessions=can_name_sessions())
 
 
 @blueprint.post('/faculties')
@@ -165,7 +190,8 @@ def update_room(room_id):
         return _error('"blocked" must be true or false.')
     with _db() as conn:
         if codes is not None:
-            if not isinstance(codes, list) or not all(store.faculty_exists(conn, c) for c in codes):
+            if (not isinstance(codes, list) or len(codes) > MAX_IDS
+                    or not all(isinstance(c, str) and store.faculty_exists(conn, c) for c in codes)):
                 return _error('Unknown faculty.')
         try:
             store.update_room(conn, room_id, capacity, codes, blocked)
@@ -213,7 +239,7 @@ def rooms_faculty_batch():
     body = _body()
     room_ids = body.get('room_ids')
     on = body.get('on')
-    if on is not True or not isinstance(room_ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in room_ids):
+    if on is not True or not _id_list(room_ids):
         return _error('Provide "room_ids" (list of ids) and "on": true.')
     with _db() as conn:
         faculty = current_faculty(conn)
@@ -242,10 +268,14 @@ def _period_dates(body):
     return start, end, None
 
 
-def _name_or_error(body):
+def _name_or_error(body, renaming=False):
+    """The session name in the body. Only the platform administrator may give
+    one: when creating, anyone may leave it out; renaming is theirs alone."""
     name = body.get('name')
     if name is not None and not isinstance(name, str):
         return None, _error('The name must be text.')
+    if (renaming or store.clean_session_name(name)) and not can_name_sessions():
+        return None, _error(NAMING_FORBIDDEN, 403)
     return name, None
 
 
@@ -281,7 +311,7 @@ def create_period():
 
 @blueprint.post('/periods/<int:period_id>/rename')
 def rename_period(period_id):
-    name, error = _name_or_error(_body())
+    name, error = _name_or_error(_body(), renaming=True)
     if error:
         return error
     with _db() as conn:
@@ -338,22 +368,23 @@ def create_session():
     """Open the shared session with exactly these days (made if none has them)."""
     body = _body()
     start, end, error = _period_dates(body)
-    if error:
-        return error
+    name, name_error = _name_or_error(body)
+    if error or name_error:
+        return error or name_error
     with _db() as conn:
         faculty = current_faculty(conn)
         if not faculty:
             return _error('Choose your faculty first.', 400)
-        session_id = store.create_session(conn, faculty, start.isoformat(), end.isoformat(), body.get('name'))
+        session_id = store.create_session(conn, faculty, start.isoformat(), end.isoformat(), name)
         return jsonify(session=_session_info(store.get_session(conn, session_id)))
 
 
 @blueprint.post('/sessions/<int:session_id>/rename')
 def rename_session(session_id):
     """Rename the shared session (for every faculty); empty shows the period."""
-    name = _body().get('name')
-    if name is not None and not isinstance(name, str):
-        return _error('The name must be text.')
+    name, error = _name_or_error(_body(), renaming=True)
+    if error:
+        return error
     with _db() as conn:
         session, error = _session_or_error(conn, session_id)
         if error:
@@ -516,6 +547,8 @@ def pin_exam(session_id, exam_id):
     body = _body()
     slot = body.get('slot') or None
     room_id = body.get('room_id') or None
+    if not (slot is None or isinstance(slot, str)) or not (room_id is None or _is_id(room_id)):
+        return _error('Give the interval as text and the room by its id.')
     with _db() as conn:
         session, error = _session_or_error(conn, session_id)
         if error:
@@ -563,6 +596,8 @@ def favorite(session_id, exam_id):
             return error
         exam = next((e for e in store.exams(conn, session_id) if e['id'] == exam_id), None)
         room_id, on = body.get('room_id'), bool(body.get('on', True))
+        if not _is_id(room_id):
+            return _error('Unknown exam or room.', 404)
         # Any room of the faculty may be a favourite, even a blocked or too
         # small one (the planner skips it while it cannot hold the exam); one
         # that left the faculty's list can still be unticked.
@@ -627,9 +662,8 @@ def confirm(session_id):
 @blueprint.post('/sessions/<int:session_id>/retract')
 def retract(session_id):
     exam_ids = _body().get('exam_ids')
-    if exam_ids is not None and (not isinstance(exam_ids, list)
-                                 or not all(isinstance(i, int) for i in exam_ids)):
-        return _error('exam_ids must be a list of exam ids.')
+    if exam_ids is not None and not _id_list(exam_ids):
+        return _error(f'exam_ids must be a list of at most {MAX_IDS} exam ids.')
     with _db() as conn:
         session, error = _session_or_error(conn, session_id)
         if error:
@@ -652,7 +686,9 @@ _FORMULA_START = ('=', '+', '-', '@', '\t', '\r')
 def _cell(value):
     if value is None:
         return ''
-    if isinstance(value, str) and value.startswith(_FORMULA_START):
+    # Leading spaces do not stop every spreadsheet from running a formula.
+    if isinstance(value, str) and (value.startswith(_FORMULA_START)
+                                   or value.lstrip().startswith(_FORMULA_START)):
         return "'" + value
     return value
 

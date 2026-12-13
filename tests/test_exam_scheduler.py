@@ -517,13 +517,15 @@ def client(tmp_path):
     return make_client(tmp_path)
 
 
-def make_client(tmp_path, admin=True, csrf=True, availability=FIXTURE.simulated_availability):
+def make_client(tmp_path, admin=True, csrf=True, availability=FIXTURE.simulated_availability,
+                platform_admin=True):
     tmp_path.mkdir(parents=True, exist_ok=True)
     db = samples.sqlite_db(tmp_path / 'routes.db')
     with db() as conn:
         FIXTURE.seed(conn)
     app = Flask(__name__)
     register_plugins(app, services={'is_admin': lambda: admin, 'csrf_valid': lambda: csrf,
+                                    'is_platform_admin': lambda: platform_admin,
                                     'csrf_token': lambda: 't', 'db': db, 'demo': True,
                                     'room_inventory': FIXTURE.inventory, 'room_availability': availability,
                                     'samples': FIXTURE})
@@ -853,6 +855,7 @@ def sample_client(tmp_path, sample_set):
         sample_set.seed(conn)
     app = Flask(__name__)
     register_plugins(app, services={'is_admin': lambda: True, 'csrf_valid': lambda: True,
+                                    'is_platform_admin': lambda: True,
                                     'csrf_token': lambda: 't', 'db': db, 'demo': True,
                                     'samples': sample_set, 'room_inventory': sample_set.inventory,
                                     'room_availability': sample_set.simulated_availability})
@@ -1905,3 +1908,107 @@ def test_fixing_parts_of_a_split_exam_counts_their_combined_length(client):
     assert not data['placed']['moved']
     assert any('Combined duration (270 min)' in c for c in data['placed']['conflicts'])
     assert str(parts[0]['id']) not in (data['last_run'].get('changes') or {})
+
+
+# ── Security hardening (SECURITY_AUDIT.md P2-P6) ─────────────────────────
+
+def test_only_the_platform_administrator_names_sessions(tmp_path):
+    admin = make_client(tmp_path / 'admin')
+    assert call(admin, 'AC', '/config')[1]['can_name_sessions'] is True
+    secretary = make_client(tmp_path / 'secretary', platform_admin=False)
+    assert call(secretary, 'AC', '/config')[1]['can_name_sessions'] is False
+    days = {'date_from': '2027-01-25', 'date_to': '2027-02-05'}
+    # Creating with a name is refused; without one (or an empty one) it works.
+    assert call(secretary, 'AC', '/periods', {**days, 'name': 'Mine'})[0] == 403
+    assert call(secretary, 'AC', '/sessions', {**days, 'name': 'Mine'})[0] == 403
+    status, data = call(secretary, 'AC', '/sessions', {**days, 'name': '  '})
+    assert status == 200 and data['session']['name'] is None
+    sid, period = data['session']['id'], data['session']['period_id']
+    status, data = call(secretary, 'IE', '/periods', {'date_from': '2027-06-14', 'date_to': '2027-07-02'})
+    assert status == 200 and data['period']['name'] is None
+    # Renaming, even to nothing, is refused and changes nothing.
+    for path in (f'/sessions/{sid}/rename', f'/periods/{period}/rename'):
+        status, data = call(secretary, 'AC', path, {'name': 'Renamed'})
+        assert status == 403 and 'platform administrator' in data['error']
+        assert call(secretary, 'AC', path, {'name': ''})[0] == 403
+    assert call(secretary, 'AC', f'/sessions/{sid}')[1]['session']['name'] is None
+
+
+def test_without_a_platform_admin_check_nobody_names_sessions(tmp_path):
+    db = samples.sqlite_db(tmp_path / 'host.db')
+    with db() as conn:
+        FIXTURE.seed(conn)
+    app = Flask(__name__)
+    register_plugins(app, services={'is_admin': lambda: True, 'csrf_valid': lambda: True,
+                                    'csrf_token': lambda: 't', 'db': db})
+    client = app.test_client()
+    assert call(client, 'AC', '/config')[1]['can_name_sessions'] is False
+    assert call(client, 'AC', '/periods', {'date_from': '2027-01-25', 'date_to': '2027-01-29',
+                                           'name': 'Iarna'})[0] == 403
+
+
+def test_the_loader_guards_every_plugin_route_before_the_plugin_runs(tmp_path):
+    from plugins.exam_scheduler import blueprint
+    hits = []
+    app = Flask(__name__)
+    register_plugins(app, services={'is_admin': lambda: False, 'csrf_valid': lambda: True,
+                                    'db': samples.sqlite_db(tmp_path / 'g.db')})
+    app.before_request_funcs.setdefault(blueprint.name, []).insert(0, lambda: hits.append(1))
+    response = app.test_client().get(B + '/config')
+    assert response.status_code == 401 and response.get_json()['login'] == '/admin'
+    assert hits == []                                  # the plugin's own code never ran
+    # Admin but no valid CSRF token: reads work, changes are refused.
+    client = make_client(tmp_path / 'csrf', csrf=False)
+    assert call(client, 'AC', '/config')[0] == 200
+    status, data = call(client, 'AC', '/faculties', {'code': 'X', 'name': 'X'})
+    assert status == 400 and 'CSRF' in data['error']
+    ok = make_client(tmp_path / 'site')
+    response = ok.post(B + '/faculties', json={'code': 'X', 'name': 'X'}, headers={'Sec-Fetch-Site': 'cross-site'})
+    assert response.status_code == 400
+    # No is_admin service at all: nothing is allowed.
+    bare = Flask(__name__)
+    register_plugins(bare, services={})
+    assert bare.test_client().get(B + '/config').status_code == 401
+
+
+def test_malformed_ids_are_refused_instead_of_crashing(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    detail = call(client, 'AC', f'/sessions/{sid}')[1]
+    exam_id, room_id = detail['exams'][0]['id'], detail['rooms'][0]['id']
+    pin = f'/sessions/{sid}/exams/{exam_id}/pin'
+    assert call(client, 'AC', pin, {'slot': ['08:00-11:00'], 'room_id': None})[0] == 400
+    assert call(client, 'AC', pin, {'slot': None, 'room_id': [room_id]})[0] == 400
+    assert call(client, 'AC', pin, {'slot': None, 'room_id': True})[0] == 400
+    favorite = f'/sessions/{sid}/exams/{exam_id}/favorite'
+    assert call(client, 'AC', favorite, {'room_id': [room_id], 'on': True})[0] == 404
+    assert call(client, 'AC', favorite, {'room_id': {'id': room_id}, 'on': False})[0] == 404
+    retract = f'/sessions/{sid}/retract'
+    assert call(client, 'AC', retract, {'exam_ids': [True]})[0] == 400
+    assert call(client, 'AC', retract, {'exam_ids': list(range(100000))})[0] == 400
+    assert call(client, 'AC', retract, {'exam_ids': [exam_id]})[0] == 200
+    assert call(client, 'AC', '/rooms/faculty', {'room_ids': list(range(100000)), 'on': True})[0] == 400
+    assert call(client, 'AC', '/rooms/faculty', {'room_ids': [True], 'on': True})[0] == 400
+    assert call(client, 'AC', f'/rooms/{room_id}', {'faculties': [['AC']]})[0] == 400
+    # Well-formed requests still work.
+    assert call(client, 'AC', pin, {'slot': detail['slots'][0], 'room_id': None})[0] == 200
+    assert call(client, 'AC', favorite, {'room_id': room_id, 'on': False})[0] == 200
+
+
+def test_csv_cells_cannot_start_a_formula_even_after_spaces():
+    from plugins.exam_scheduler import _cell
+    assert _cell(' =HYPERLINK("http://x")') == "' =HYPERLINK(\"http://x\")"
+    assert _cell('\t+1') == "'\t+1" and _cell('  @SUM(A1)') == "'  @SUM(A1)"
+    assert _cell('=1+1') == "'=1+1"
+    assert _cell('Algoritmi - curs') == 'Algoritmi - curs' and _cell(30) == 30 and _cell(None) == ''
+
+
+def test_the_demo_answers_only_on_localhost(tmp_path):
+    from plugins.exam_scheduler import demo
+    app = demo.create_app(tmp_path / 'demo.db')
+    for base in ('http://localhost', 'http://127.0.0.1:5050', 'http://[::1]:5050', 'http://LOCALHOST:5050'):
+        assert app.test_client().get(B + '/config', base_url=base).status_code == 200, base
+    for base in ('http://evil.example', 'http://127.0.0.1.evil.example:5050', 'http://localhost.evil:5050'):
+        assert app.test_client().get(B + '/config', base_url=base).status_code == 403, base
+    # Still passwordless: no login, no CSRF token needed.
+    client = app.test_client()
+    assert client.post(B + '/faculties', json={'code': 'ZZ', 'name': 'Zed'}).status_code == 200

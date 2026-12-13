@@ -8,8 +8,9 @@ const PHASE_LABEL = { past: 'Past', current: 'In progress', upcoming: 'Upcoming'
 
 // The university's exam sessions, managed apart from any faculty: create one
 // once for everyone, rename it, delete one nobody uses. Each faculty then
-// opens a session on its Exams tab and plans its own exams in it.
-export default function SessionsDialog({ call, onClose, onChanged }) {
+// opens a session on its Exams tab and plans its own exams in it. Only the
+// platform administrator (canName) gives sessions names.
+export default function SessionsDialog({ call, onClose, onChanged, canName }) {
   const [list, setList] = useState(null)
   const [period, setPeriod] = useState({ from: '', to: '' })
   const [name, setName] = useState('')
@@ -45,7 +46,9 @@ export default function SessionsDialog({ call, onClose, onChanged }) {
   async function create(event) {
     event.preventDefault()
     setBusy(true)
-    const res = await call('/periods', { date_from: period.from, date_to: period.to, name: nameValue })
+    const body = { date_from: period.from, date_to: period.to }
+    if (canName) body.name = nameValue
+    const res = await call('/periods', body)
     setBusy(false)
     if (!res.ok) {
       setMessage({ error: true, text: res.data?.error || 'The session could not be created.' })
@@ -173,14 +176,16 @@ export default function SessionsDialog({ call, onClose, onChanged }) {
                         </span>
                       </span>
                       <span className="ep-manage-actions">
-                        <button
-                          type="button"
-                          className="ep-link"
-                          onClick={() => setEditing({ id: p.id, text: p.name || '' })}
-                          aria-label={`Rename ${sessionTitle(p)}`}
-                        >
-                          Rename
-                        </button>
+                        {canName && (
+                          <button
+                            type="button"
+                            className="ep-link"
+                            onClick={() => setEditing({ id: p.id, text: p.name || '' })}
+                            aria-label={`Rename ${sessionTitle(p)}`}
+                          >
+                            Rename
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="ep-link ep-danger-link"
@@ -203,19 +208,21 @@ export default function SessionsDialog({ call, onClose, onChanged }) {
         <form className="ep-dialog-form" onSubmit={create}>
           <strong>New session</strong>
           <PeriodPicker value={period} onChange={setPeriod} />
-          <label className="ep-field ep-session-name">
-            <span>Name</span>
-            <input
-              value={nameValue}
-              maxLength={80}
-              placeholder="e.g. Sesiunea de iarnă 2027"
-              onChange={(e) => {
-                setNameTouched(true)
-                setName(e.target.value)
-              }}
-              aria-label="Session name"
-            />
-          </label>
+          {canName && (
+            <label className="ep-field ep-session-name">
+              <span>Name</span>
+              <input
+                value={nameValue}
+                maxLength={80}
+                placeholder="e.g. Sesiunea de iarnă 2027"
+                onChange={(e) => {
+                  setNameTouched(true)
+                  setName(e.target.value)
+                }}
+                aria-label="Session name"
+              />
+            </label>
+          )}
           <button type="submit" className="btn primary" disabled={!period.from || !period.to || busy}>
             {busy
               ? 'Creating…'

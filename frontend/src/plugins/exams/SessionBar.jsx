@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
 import { agoText, importedFiles, periodText, plural, sessionPhase, sessionSteps, spotlight } from './examLib'
 
-// The session's name, editable in place ("Sesiunea de iarnă AC 2027").
-function SessionName({ session, call, setDetail }) {
+// The session's name ("Sesiunea de iarnă AC 2027"), editable in place by the
+// platform administrator only (canRename), never by a faculty's secretary.
+function SessionName({ session, call, setDetail, canRename }) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
   const [error, setError] = useState('')
@@ -68,7 +69,7 @@ function SessionName({ session, call, setDetail }) {
     <>
       <strong className="ep-session-name-text">{session.name || period}</strong>
       {session.name && <span className="ep-hint">{period}</span>}
-      {call && (
+      {call && canRename && (
         <button type="button" className="ep-link" onClick={start} aria-label="Rename the session">
           Rename
         </button>
@@ -81,7 +82,7 @@ const PHASE_LABEL = { past: 'Past', current: 'In progress', upcoming: 'Upcoming'
 
 // The open session (faculty, period) and the three steps of planning it,
 // each with where it stands; the next step is highlighted and clickable.
-export default function SessionBar({ detail, setSessionId, setView, actions, call, setDetail }) {
+export default function SessionBar({ detail, setSessionId, setView, actions, call, setDetail, canRename }) {
   const { session, exams, last_run: run } = detail
   const steps = sessionSteps(detail)
   const { counts } = steps
@@ -137,7 +138,7 @@ export default function SessionBar({ detail, setSessionId, setView, actions, cal
       <div className="ep-session-bar">
         <div className="ep-session-title">
           <span className="ep-overline">Exams of {session.faculty_code} in the session</span>
-          <SessionName key={session.id} session={session} call={call} setDetail={setDetail} />
+          <SessionName key={session.id} session={session} call={call} setDetail={setDetail} canRename={canRename} />
           <span className={`ep-phase ${phase}`}>{PHASE_LABEL[phase]}</span>
           <button type="button" className="ep-link" onClick={() => setSessionId(null)}>
             ← All sessions

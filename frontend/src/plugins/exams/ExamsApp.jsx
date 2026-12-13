@@ -325,6 +325,7 @@ export default function ExamsApp() {
       {managingSessions && (
         <SessionsDialog
           call={call}
+          canName={Boolean(config?.can_name_sessions)}
           onClose={() => setManagingSessions(false)}
           onChanged={() => {
             setSessionsVersion((v) => v + 1)

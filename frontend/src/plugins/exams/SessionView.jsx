@@ -788,6 +788,7 @@ export default function SessionView(props) {
         setView={setView}
         call={props.call}
         setDetail={props.setDetail}
+        canRename={Boolean(props.config?.can_name_sessions)}
         actions={
           detail.exams.length > 0 && (
             <button type="button" className="btn primary" onClick={goToResult}>

@@ -4174,6 +4174,10 @@ def _room_inventory_for_plugins():
 from plugins import register_plugins
 register_plugins(app, services={
     'is_admin': check_admin_auth,
+    # Who may name shared exam sessions. Today the single admin account is the
+    # platform administrator; with per-user (Outlook) login, point this at the
+    # platform-admin check so secretaries cannot rename sessions.
+    'is_platform_admin': check_admin_auth,
     'csrf_valid': _valid_csrf,
     'csrf_token': csrf_token,
     'db': _plugin_db,

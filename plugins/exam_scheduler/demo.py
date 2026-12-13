@@ -21,7 +21,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from flask import Flask, jsonify, send_from_directory
+import re
+
+from flask import Flask, jsonify, request, send_from_directory
 
 from plugins import register_plugins
 from plugins.exam_scheduler import samples
@@ -29,6 +31,10 @@ from plugins.exam_scheduler import samples
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / 'frontend' / 'dist'
 DEFAULT_DB = ROOT / 'data' / 'exam-demo-full.db'
+# There is no login, so the demo answers only when it is addressed as this
+# computer: a web page whose own domain points at 127.0.0.1 (DNS rebinding)
+# gets nothing.
+LOCAL_HOSTS = frozenset({'127.0.0.1', 'localhost', '[::1]'})
 SETS = {'full': (samples.FULL, DEFAULT_DB),
         'scenarios': (samples.SCENARIOS, ROOT / 'data' / 'exam-demo-scenarios.db')}
 
@@ -44,6 +50,7 @@ def create_app(db_path=None, fresh=False, sample_set=samples.DEMO):
     app = Flask(__name__, static_folder=None)
     register_plugins(app, services={
         'is_admin': lambda: True,
+        'is_platform_admin': lambda: True,
         'csrf_valid': lambda: True,
         'csrf_token': lambda: 'demo',
         'db': db,
@@ -52,6 +59,12 @@ def create_app(db_path=None, fresh=False, sample_set=samples.DEMO):
         'room_availability': sample_set.simulated_availability,
         'demo': True,
     })
+
+    @app.before_request
+    def local_only():
+        if re.sub(r':\d+$', '', request.host.lower()) not in LOCAL_HOSTS:
+            return 'The demo answers only on localhost.', 403
+        return None
 
     @app.get('/')
     def index():

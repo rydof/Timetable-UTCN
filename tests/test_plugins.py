@@ -69,3 +69,9 @@ def test_availability_for_plugins_fails_closed(monkeypatch):
     monkeypatch.setattr(app, 'ensure_schedule', lambda start, end: (None, None))
     with pytest.raises(RuntimeError):
         app._availability_for_plugins(date(2027, 1, 25), date(2027, 1, 29))
+
+
+def test_app_names_its_single_admin_the_platform_administrator():
+    # Until per-user login exists, the one admin account may name sessions.
+    client = app.app.test_client()
+    assert client.get(B + '/config', headers=AUTH).get_json()['can_name_sessions'] is True

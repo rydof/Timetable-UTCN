@@ -213,7 +213,7 @@ function usePageHeaderHeight() {
   return height
 }
 
-export default function ResultView({ call, detail, setDetail, sessionId, goToSession, setSessionId, setView, fixExam }) {
+export default function ResultView({ call, config, detail, setDetail, sessionId, goToSession, setSessionId, setView, fixExam }) {
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState(null)
   const [invalid, setInvalid] = useState([])
@@ -389,6 +389,7 @@ export default function ResultView({ call, detail, setDetail, sessionId, goToSes
         actions={actionsBar}
         call={call}
         setDetail={setDetail}
+        canRename={Boolean(config?.can_name_sessions)}
       />
       <p className="ep-print-only ep-print-title">
         {session.name ? `${session.name} · ` : `Exams ${session.faculty_code} · `}
