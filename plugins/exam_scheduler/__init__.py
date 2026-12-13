@@ -57,7 +57,7 @@ def current_faculty(conn):
 
     TODO(outlook-login): today the UI's selector sends it (X-Faculty); with
     Microsoft 365 login it will come from the signed-in account
-    (exam_secretaries table), see design §14.
+    (exam_secretaries table); see "How it works" in README.md.
     """
     code = (request.headers.get('X-Faculty') or request.args.get('faculty') or '').strip()
     return code if code and store.faculty_exists(conn, code) else None
@@ -229,7 +229,7 @@ def rooms_faculty_batch():
 # ── Shared sessions: one name and period for every faculty ───────────────
 #
 # TODO(admin-only): today any signed-in secretary may create, rename or
-# delete a shared session; with Microsoft 365 login (design §14) this can be
+# delete a shared session; with Microsoft 365 login (README.md) this can be
 # limited to the university administration.
 
 def _period_dates(body):

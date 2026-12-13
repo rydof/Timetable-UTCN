@@ -43,5 +43,3 @@ data/
 .DS_Store
 # Publisher inventory backups
 *.csv.bak
-# ...except the exam planner's sample files
-!plugins/exam_scheduler/data/

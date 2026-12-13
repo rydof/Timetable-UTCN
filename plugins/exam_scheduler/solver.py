@@ -3,7 +3,7 @@
 The professor has already fixed each exam's day, so the problem splits into
 one small model per day: choose a booking interval and a room per exam.
 
-Hard rules (design §6), and where each is enforced:
+Hard rules (README.md, "Rules"), and where each is enforced:
   1. a room hosts at most one exam per interval          -> AtMostOne per (interval, room)
   2. a group sits at most one exam per interval          -> AtMostOne per (group, interval)
   3. a professor gives at most one *subject* per interval

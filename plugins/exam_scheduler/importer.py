@@ -1,4 +1,4 @@
-"""Exam files from the heads of series (design §7). No Flask, no database.
+"""Exam files from the heads of series. No Flask, no database.
 
 CSV with "," or ";" (UTF-8, with or without BOM) or JSON (a list of objects
 with the same keys). Every error names the file and row; a file with any

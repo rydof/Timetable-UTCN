@@ -1,4 +1,4 @@
-"""SQLite storage for exam sessions (design §7). No Flask.
+"""SQLite storage for exam sessions. No Flask.
 
 Every function takes an open connection (rows as sqlite3.Row); the caller
 owns the transaction. Tables are prefixed ``exam_`` and created on demand.
@@ -74,7 +74,7 @@ SCHEMA = (
         id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL, date TEXT NOT NULL, slot TEXT NOT NULL,
         faculty_code TEXT NOT NULL, exam_id INTEGER NOT NULL UNIQUE, professor_norm TEXT NOT NULL,
         subject TEXT NOT NULL, confirmed_at TEXT NOT NULL,
-        confirmed_by TEXT  -- empty until Outlook login (design §14)
+        confirmed_by TEXT  -- empty until Microsoft 365 login (README.md)
         )""",
     'CREATE INDEX IF NOT EXISTS idx_exam_exams_session ON exam_exams(session_id)',
     'CREATE INDEX IF NOT EXISTS idx_exam_bookings_date ON exam_bookings(date)',

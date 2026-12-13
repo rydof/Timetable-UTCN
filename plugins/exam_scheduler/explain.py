@@ -1,4 +1,4 @@
-"""Concrete reasons for unscheduled exams (design §6).
+"""Concrete reasons for unscheduled exams (the rules in README.md).
 
 Filters run in the order a secretary would check them; the first one that
 removes every option is the reason shown.

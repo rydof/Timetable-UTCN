@@ -5,8 +5,58 @@ already fixed each exam's **day**); the planner gives every exam a **3-hour
 booking interval and a room** of the faculty, keeps what people fixed, explains
 what it could not place, and reserves the rooms in a register shared by all
 faculties so two faculties never get the same room at the same time.
-Design: `2026-12-12-exam-scheduler-design.md`. Tab: **Exams** (`/?tab=exams`).
-API: `/api/plugins/exam_scheduler`. Admin login required.
+
+## How it works
+
+**On the real site.** The Timetable loads the plugin at start
+(`register_plugins` at the end of `app.py`). The **Exams** tab
+(`/?tab=exams`) is shown in the header to everyone, but every call to its API
+(`/api/plugins/exam_scheduler`) needs the Timetable's admin login
+(`check_admin_auth`) and every change its CSRF token; signed out, the tab only
+shows *Sign in* (to `/admin`). Rooms are the Timetable's room calendars and
+their occupancy is the imported timetable; while a full import is running, or
+when the timetable cannot be read, *Run* refuses and nothing is changed. The
+planner's data lives in the Timetable's database (`data/app.db`, tables
+`exam_*`, created on first use).
+
+**The demo.** `python -m plugins.exam_scheduler.demo` (see *Run the demo*) is
+a separate small Flask server, not the Timetable: the same plugin and the
+same built frontend, but with **no login** (every request counts as admin),
+a simulated timetable built from the sample rooms, *Load demo files* to
+import the sample series, and its own database under `data/`. The other tabs
+are empty. Run it on your own machine only (it listens on `127.0.0.1`).
+
+**Changes to the Timetable itself.** Only the hooks: `plugins/__init__.py`
+(the backend loader: each subpackage with a Flask `blueprint` is mounted under
+`/api/plugins/<name>` and gets the host's services, never `app.py`),
+`frontend/src/plugins/index.js` and `PluginBoundary.jsx` (each
+`./<name>/plugin.jsx` becomes a tab; a crashing plugin cannot blank the page),
+the registration block in `app.py`, the tabs and `?tab=` in `App.jsx`, the
+`/api/plugins` dev proxy in `vite.config.js`, `COPY plugins/` in the
+`Dockerfile`, and the `ortools` dependency (CP-SAT solver; it brings `numpy`,
+`pandas`, `protobuf`, `absl-py` and `immutabledict` into `requirements.lock`).
+
+**Known limitations, to settle before real use.**
+
+- **Any admin can act for any faculty.** The faculty is the one picked in the
+  tab, sent as the `X-Faculty` header. Checks such as "only your faculty may
+  confirm or release its bookings" are made on the server against
+  `current_faculty()`, but today they only follow that choice
+  (`TODO(outlook-login)` in `__init__.py`).
+- **Any admin can create, rename or delete the shared university sessions**
+  (`TODO(admin-only)` in `__init__.py`). Deleting is refused while any faculty
+  has exams in the session.
+- **Planned: Microsoft 365 login.** Secretaries will sign in with their
+  Outlook account and the faculty will come from the account, not the
+  selector. The code is ready for it: `current_faculty()` is the only place
+  that decides the faculty, no route reads it from the request directly, and
+  `exam_bookings.confirmed_by` (empty today) will hold who confirmed. The
+  account → faculty mapping will be a new table
+  (`exam_secretaries(email, faculty_code)`), not created yet.
+
+## API
+
+Base path `/api/plugins/exam_scheduler`; every route needs the admin login.
 `GET /overview?from=&to=&only=&spec=&year=&series=&status=&q=` (JSON) and
 `GET /overview.csv` (same arguments) list every faculty's exams for the All
 exams screen; `only` is a faculty code, the dates are inclusive, `spec` is a
@@ -142,7 +192,7 @@ sessions.
 Room names in reasons are short: "Aula A1 (DAIC)" rather than
 "UTCN - DAIC - Aula A1".
 
-## Rules (design §6) and where they live
+## Rules and where they live
 
 | Rule | Code |
 |---|---|
@@ -265,7 +315,7 @@ tables and the shared register · `availability.py` Timetable occupancy ·
 `solver.py` CP-SAT model · `explain.py` reasons · `planner.py` one run ·
 `store.overview` all exams by faculty and series ·
 `__init__.py` routes (`current_faculty()` is the single place that decides the
-faculty; Outlook login will replace the selector, design §14) · `samples.py`,
+faculty; Microsoft 365 login will replace the selector, see *How it works*) · `samples.py`,
 `demo_files/` (example files, one per series), `demo.py` demo. Frontend (`frontend/src/plugins/exams/`):
 `ExamsApp` tabs and faculty, `plugin.jsx` lazy loader, `examApi.js` (CSRF
 deduplication & 1× retry), `useModal.js` (`inert` background, focus restore,

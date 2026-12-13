@@ -42,7 +42,7 @@ def problem(exams, room_list, slots=None, **extra):
 
 
 def check_plan(p, result):
-    """The hard rules of design §6, checked from the fixture."""
+    """The hard rules (README.md, "Rules"), checked from the fixture."""
     by_id = {e.id: e for e in p.exams}
     room_by_id = {r.id: r for r in p.rooms}
     seen = {}
@@ -67,7 +67,7 @@ def placed(result):
     return {p.exam_id: (p.slot, p.room_id) for p in result.placements}
 
 
-# ── Scenarios (design §11) ───────────────────────────────────────────────
+# ── Scenarios ─────────────────────────────────────────────────────────────
 
 def test_a_75_students_get_the_80_seat_room_when_both_share_one_interval():
     p = problem([exam(1, students=60), exam(2, students=75)], rooms(60, 80), slots=['08:00-11:00'])
