@@ -254,9 +254,11 @@ def rooms_faculty_batch():
 
 # ── Shared sessions: one name and period for every faculty ───────────────
 #
-# TODO(admin-only): today any signed-in secretary may create, rename or
-# delete a shared session; with Microsoft 365 login (README.md) this can be
-# limited to the university administration.
+# Naming or renaming a shared session is reserved to the platform
+# administrator (can_name_sessions).
+# TODO(admin-only): any signed-in secretary may still create or delete one;
+# with Microsoft 365 login (README.md) this can be limited to the university
+# administration.
 
 def _period_dates(body):
     """(start, end, error) from date_from/date_to."""

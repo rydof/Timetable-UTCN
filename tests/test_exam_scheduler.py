@@ -1,4 +1,4 @@
-"""Exam-session planner (design 2026-12-12): parser, rules, objective,
+"""Exam-session planner: parser, rules (README.md), objective,
 reasons, pins, shared register, scenarios (a)-(g) and routes.
 
 ``check_plan`` re-checks the hard rules from the raw fixture, independently

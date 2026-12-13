@@ -65,7 +65,8 @@ afterEach(() => {
 describe('Timetable redesign workflows', () => {
   it('searches structured groups, preserves the date on refresh and opens full details', async () => {
     render(<Schedule />)
-    await screen.findByRole('button', { name: /08:00.*Algorithms/ })
+    // The file's first render: give it time when the whole suite runs in parallel.
+    await screen.findByRole('button', { name: /08:00.*Algorithms/ }, { timeout: 5000 })
     fireEvent.change(screen.getByRole('searchbox'), {
       target: { value: '30221' }
     })

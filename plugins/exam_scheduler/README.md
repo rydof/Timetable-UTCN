@@ -45,9 +45,11 @@ the registration block in `app.py`, the tabs and `?tab=` in `App.jsx`, the
   confirm or release its bookings" are made on the server against
   `current_faculty()`, but today they only follow that choice
   (`TODO(outlook-login)` in `__init__.py`).
-- **Any admin can create, rename or delete the shared university sessions**
-  (`TODO(admin-only)` in `__init__.py`). Deleting is refused while any faculty
-  has exams in the session.
+- **Any admin can create or delete the shared university sessions**
+  (`TODO(admin-only)` in `__init__.py`). Naming or renaming one is reserved
+  to the platform administrator (`is_platform_admin`, today the same admin
+  login); a secretary creates a session by its days only. Deleting is refused
+  while any faculty has exams in the session.
 - **Planned: Microsoft 365 login.** Secretaries will sign in with their
   Outlook account and the faculty will come from the account, not the
   selector. The code is ready for it: `current_faculty()` is the only place
@@ -88,9 +90,11 @@ exactly these days (made if none has them); `POST /sessions/<id>/rename`
 renames the shared session, `POST /sessions/<id>/delete` removes only the
 faculty's exams. Older databases are moved over on start: faculty sessions
 with exactly the same days become one shared session, others stay apart.
-Today any signed-in secretary may create, rename or delete a session
-(`TODO(admin-only)` in `__init__.py`: the university administration, once
-there is Microsoft 365 login).
+Only the platform administrator may give a session a name or rename it
+(403 for anyone else; `can_name_sessions` in `/config` tells the UI). Today
+any signed-in secretary may still create or delete one (`TODO(admin-only)` in
+`__init__.py`: the university administration, once there is Microsoft 365
+login).
 
 ## Screens
 
