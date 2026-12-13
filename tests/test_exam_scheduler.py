@@ -1010,7 +1010,7 @@ def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
     assert {s['faculty_code'] for s in data['sessions']} == {'AC', 'IE'}
     response = client.get(B + '/overview.csv?only=AC')
     text = response.get_data(as_text=True)
-    assert response.status_code == 200 and 'all-exams-AC' in response.headers['Content-Disposition']
+    assert response.status_code == 200 and 'filename="exams-AC.csv"' in response.headers['Content-Disposition']
     header, first = read_csv(response)[:2]
     assert header[:8] == ['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala']
     assert first[:2] == ['AC', 'CTI2-A'] and first[5] == '2027-01-25' and 'not planned yet' in first
@@ -1042,6 +1042,27 @@ def test_overview_filters_by_series_specialization_and_status_like_the_screen(cl
     assert [e['subject'] for e in data['exams']] == ['Algoritmi']
     rows = read_csv(client.get(B + '/overview.csv?series=CTI2-B'))[1:]
     assert rows and all(r[:2] == ['AC', 'CTI2-B'] for r in rows)
+
+
+def test_overview_export_is_named_after_its_filters(client):
+    new_session(client, 'AC', ['ac-cti2-a.csv'])
+
+    def name(query=''):
+        disposition = client.get(B + '/overview.csv' + query).headers['Content-Disposition']
+        return disposition.split('filename="')[1].rstrip('"')
+
+    assert name() == 'all-exams.csv'
+    assert name('?from=2027-01-25') == 'all-exams-2027-01-25.csv'
+    assert name('?from=2027-01-25&to=2027-01-29') == 'all-exams-2027-01-25-to-2027-01-29.csv'
+    assert name('?only=AC&section=en&spec=Calculatoare&year=2&series=CTI2-A&status=planned'
+                '&q=Algoritmi%20Popescu&from=2027-01-25') == \
+        'exams-AC-EN-Calculatoare-year-2-CTI2-A-draft-search-Algoritmi-Popescu-2027-01-25.csv'
+    assert name('?spec=-&year=-&section=-') == 'exams-no-section-no-specialization-no-year.csv'
+    assert name('?spec=Inginerie%20%C8%99i%20Management') == 'exams-Inginerie-si-Management.csv'
+    assert name('?status=bogus') == 'all-exams.csv'
+    period = call(client, '', '/overview')[1]['periods'][0]
+    expected = period['name'] or f"{period['date_from']}-to-{period['date_to']}"
+    assert name(f"?period={period['id']}&only=AC") == f"exams-AC-{expected.replace(' ', '-')}.csv"
 
 
 def test_sessions_can_be_named_and_renamed(client):

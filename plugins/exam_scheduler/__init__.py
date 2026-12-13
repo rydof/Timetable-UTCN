@@ -15,6 +15,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
+import unicodedata
 from contextlib import contextmanager
 
 from flask import Blueprint, Response, current_app, jsonify, request
@@ -699,18 +701,66 @@ def overview():
                        slots=store.get_slots(conn))
 
 
+def _name_part(text):
+    """``text`` as a piece of a file name: ASCII letters, digits and dashes."""
+    text = unicodedata.normalize('NFKD', str(text or ''))
+    text = ''.join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r'[^A-Za-z0-9]+', '-', text).strip('-')
+
+
+STATUS_FILE_NAME = {'confirmed': 'confirmed', 'planned': 'draft', 'unscheduled': 'not-scheduled',
+                    'not_planned': 'not-planned'}
+
+
+def _overview_filename(conn):
+    """The export's file name, from the filters of the query: every exam of
+    the period is 'all-exams-<period>.csv'; a narrowed export names each
+    filter, e.g. 'exams-AC-EN-CTI-year-2-CTI2-B-confirmed-2027-01-25.csv'."""
+    args = request.args
+    start, end, code = _overview_args()
+
+    def arg(key):
+        return (args.get(key) or '').strip()
+
+    def missing_or(value, label):          # '-' is the token for "none given"
+        return f'no-{label}' if value == store.NO_SPECIALIZATION else value
+
+    filters = []
+    if code:
+        filters.append(code)
+    if arg('section'):
+        filters.append(missing_or(arg('section').upper(), 'section'))
+    if arg('spec'):
+        filters.append(missing_or(arg('spec'), 'specialization'))
+    if arg('year'):
+        filters.append('no-year' if arg('year') == store.NO_SPECIALIZATION else f'year-{arg("year")}')
+    if arg('series'):
+        filters.append(arg('series'))
+    if args.get('status') in STATUS_FILE_NAME:
+        filters.append(STATUS_FILE_NAME[args['status']])
+    if arg('q'):
+        filters.append('search-' + arg('q'))
+    period = store.get_period(conn, args.get('period', type=int)) if args.get('period', type=int) else None
+    if period:
+        when = period['name'] or f'{period["date_from"]}-to-{period["date_to"]}'
+    else:
+        when = '-to-'.join(d for d in (start, end) if d)
+    parts = [p for p in (_name_part(f) for f in filters + [when]) if p]
+    name = '-'.join(['exams' if filters else 'all-exams'] + parts)
+    return name[:150].rstrip('-') + '.csv'
+
+
 @blueprint.get('/overview.csv')
 def overview_csv():
-    start, _, code = _overview_args()
     with _db() as conn:
         exams = _overview_exams(conn)
+        name = _overview_filename(conn)
     rows = [[exam['faculty_code'], exam['series'], exam['section'] or '', exam['specialization'] or '', exam['year'] or '',
              exam['date'], exam.get('sub_slot') or exam['slot'] or '',
              short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
              exam['building'] or '', exam['subject'], exam['professor'], groups_text(exam['groups']),
              exam['students'], STATUS_TEXT[exam['status']], exam['reason'] or '']
             for exam in exams]
-    name = 'all-exams' + (f'-{code}' if code else '') + (f'-{start}' if start else '') + '.csv'
     return _csv_response(['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
                           'disciplina', 'profesor', 'grupe', 'studenti', 'status', 'motiv'], rows, name)
 
