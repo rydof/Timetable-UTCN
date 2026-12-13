@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 
 from . import store
 from .availability import blocked_slots
-from .model import Exam, Problem, Room, norm, room_display, series_unit
+from .model import Exam, Problem, Room, norm, room_display, series_unit, slot_minutes
 from .solver import _clash, compare, room_problems, solve
 
 
@@ -142,11 +142,18 @@ def place_now(conn, session, exam_id, inventory, payload, now=None):
 
     def problems(slot, room_id):
         reasons = room_problems(problem, exam, slot, room_id)
+        sharing = []                      # the professor's other parts packed in this room and interval
         for other, (other_slot, other_room) in others:
             if other_slot == slot:
                 what = _clash(exam, other, room_id, other_room)
                 if what:
                     reasons.append(f'Clashes with "{other.subject}" in {slot} ({what}).')
+                elif other_room == room_id:
+                    sharing.append(other)
+        total = exam.duration + sum(o.duration for o in sharing)
+        if sharing and total > slot_minutes(slot):
+            reasons.append(f'Combined duration ({total} min) with the other parts in this room exceeds '
+                           f'{slot} ({slot_minutes(slot)} min).')
         return reasons
 
     for slot in slots:
@@ -158,7 +165,7 @@ def place_now(conn, session, exam_id, inventory, payload, now=None):
                 conn.execute("""INSERT INTO exam_assignments (exam_id, date, slot, room_id) VALUES (?, ?, ?, ?)
                                 ON CONFLICT(exam_id) DO UPDATE SET date = excluded.date, slot = excluded.slot,
                                 room_id = excluded.room_id""", (exam_id, exam.day.isoformat(), slot, room_id))
-                store.drop_unscheduled(conn, session['id'], exam_id)
+                store.placed_by_hand(conn, session['id'], exam_id)
             return {'moved': moved, 'slot': slot, 'room_id': room_id, 'conflicts': []}
     slot = slots[0] if slots else None
     room_id = rooms[0] if rooms else None

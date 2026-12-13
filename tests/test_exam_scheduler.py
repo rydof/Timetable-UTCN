@@ -1886,3 +1886,22 @@ def test_fixing_places_an_exam_the_last_run_could_not(tmp_path):
     assert data['placed']['moved']
     assert next(e for e in data['exams'] if e['id'] == exam['id'])['assignment']
     assert data['last_run']['unscheduled'] == []
+
+
+def test_fixing_parts_of_a_split_exam_counts_their_combined_length(client):
+    sid = new_session(client, 'AC', ['ac-cti2-a.csv'])
+    third = call(client, 'AC', f'/sessions/{sid}/exams', {
+        'subject': 'Programare orientata pe obiecte', 'professor': 'M. Ionescu', 'series': 'CTI2-A',
+        'specialization': 'CTI', 'year': '2', 'date': '2027-01-26', 'students': '20', 'groups': '30224',
+        'duration': '90'})[1]['exam_id']
+    detail = _planned(client, sid)
+    parts = [e for e in detail['exams'] if e['subject'] == 'Programare orientata pe obiecte' and e['id'] != third]
+    room = min((r for r in detail['rooms'] if (r['capacity'] or 0) >= 60), key=lambda r: r['capacity'])
+    slot = detail['slots'][0]
+    for part in parts:                         # two 90-min parts fill the 180-min interval
+        _, data = call(client, 'AC', f'/sessions/{sid}/exams/{part["id"]}/pin', {'slot': slot, 'room_id': room['id']})
+        assert not data['placed']['conflicts'], data['placed']
+    _, data = call(client, 'AC', f'/sessions/{sid}/exams/{third}/pin', {'slot': slot, 'room_id': room['id']})
+    assert not data['placed']['moved']
+    assert any('Combined duration (270 min)' in c for c in data['placed']['conflicts'])
+    assert str(parts[0]['id']) not in (data['last_run'].get('changes') or {})

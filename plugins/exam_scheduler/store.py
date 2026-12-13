@@ -297,17 +297,23 @@ def set_rooms_faculty(conn, room_ids, faculty, on=True):
             set_room_faculty(conn, rid, faculty, False)
 
 
-def drop_unscheduled(conn, session_id, exam_id):
-    """The exam has a place now: the last run's "could not place it" no longer holds."""
+def placed_by_hand(conn, session_id, exam_id):
+    """The exam was just put in its place by a fix: the last run's "could not
+    place it" and "moved since the previous run" no longer describe it."""
     row = conn.execute('SELECT last_run FROM exam_sessions WHERE id = ?', (session_id,)).fetchone()
     if not row or not row['last_run']:
         return
     run = json.loads(row['last_run'])
+    changed = False
     if isinstance(run.get('unscheduled'), list):
         kept = [u for u in run['unscheduled'] if u.get('exam_id') != exam_id]
-        if len(kept) != len(run['unscheduled']):
-            run['unscheduled'] = kept
-            conn.execute('UPDATE exam_sessions SET last_run = ? WHERE id = ?', (json.dumps(run), session_id))
+        changed = len(kept) != len(run['unscheduled'])
+        run['unscheduled'] = kept
+    if isinstance(run.get('changes'), dict) and str(exam_id) in run['changes']:
+        del run['changes'][str(exam_id)]
+        changed = True
+    if changed:
+        conn.execute('UPDATE exam_sessions SET last_run = ? WHERE id = ?', (json.dumps(run), session_id))
 
 
 def _sync_last_run(conn, session_id):

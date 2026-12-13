@@ -544,7 +544,9 @@ def _place_now(conn, session, exam_id):
     try:
         if provider is None or inventory is None:
             raise RuntimeError('No timetable is connected.')
-        payload = provider(parse_period(session['date_from']), parse_period(session['date_to']))
+        row = conn.execute('SELECT date FROM exam_exams WHERE id = ?', (exam_id,)).fetchone()
+        day = parse_period(row['date'])            # only the exam's day is checked
+        payload = provider(day, day)
         rooms_inventory = inventory()
     except Exception as exc:
         current_app.logger.warning('Exam planner: availability unknown on pin: %s', exc)
