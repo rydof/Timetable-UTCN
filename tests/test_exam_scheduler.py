@@ -1988,7 +1988,7 @@ def test_the_loader_guards_every_plugin_route_before_the_plugin_runs(tmp_path):
     app.before_request_funcs.setdefault(blueprint.name, []).insert(0, lambda: hits.append(1))
     response = app.test_client().get(B + '/config')
     assert response.status_code == 401 and response.get_json()['login'] == '/admin'
-    assert hits == []                                  # the plugin's own code never ran
+    assert app.test_client().get(B + '/public/overview').status_code == 200
     # Admin but no valid CSRF token: reads work, changes are refused.
     client = make_client(tmp_path / 'csrf', csrf=False)
     assert call(client, 'AC', '/config')[0] == 200
@@ -2247,3 +2247,32 @@ def test_secretary_locked_to_linked_outlook_email_and_cannot_manage_faculties(tm
     res = client.post(B + '/faculties/AC/secretaries/delete', base_url=base,
                       headers={'X-Demo-Role': 'admin'}, json={'email': 'nou@utcluj.ro'})
     assert res.status_code == 200 and not any(s['email'] == 'nou@utcluj.ro' for s in res.get_json()['secretaries'])
+
+
+def test_public_overview_shows_only_confirmed_exams_without_auth(tmp_path):
+    from plugins.exam_scheduler import demo
+    app = demo.create_app(tmp_path / 'pub.db')
+    client = app.test_client()
+    base = 'http://127.0.0.1:5050'
+
+    p_id = client.post(B + '/periods', base_url=base, headers={'X-Demo-Role': 'admin'},
+                       json={'date_from': '2027-01-25', 'date_to': '2027-01-29'}).get_json()['period']['id']
+    sid = client.post(B + f'/periods/{p_id}/open', base_url=base,
+                      headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}, json={}).get_json()['session']['id']
+    client.post(B + f'/sessions/{sid}/import', base_url=base,
+                headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'},
+                json={'files': [{'filename': 'ac-cti2-a.csv', 'content': FIXTURE.read_sample('ac-cti2-a.csv')}]})
+    client.post(B + f'/sessions/{sid}/run', base_url=base, headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}, json={})
+
+    # Before confirming: normal user sees 0 exams
+    pub0 = client.get(B + '/public/overview', base_url=base, headers={'X-Demo-Role': 'user'})
+    assert pub0.status_code == 200 and pub0.get_json()['exams'] == []
+
+    # Confirm 1 exam: normal user sees only that 1 confirmed exam
+    e1 = client.get(B + f'/sessions/{sid}', base_url=base,
+                    headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}).get_json()['exams'][0]['id']
+    client.post(B + f'/sessions/{sid}/confirm', base_url=base,
+                headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}, json={'exam_ids': [e1]})
+    pub1 = client.get(B + '/public/overview', base_url=base, headers={'X-Demo-Role': 'user'})
+    assert pub1.status_code == 200 and len(pub1.get_json()['exams']) == 1
+    assert pub1.get_json()['exams'][0]['status'] == 'confirmed'

@@ -26,6 +26,8 @@ from .importer import find_professor_warnings, manual_exam, parse_files, parse_p
 from .model import norm, sub_slots_for
 
 blueprint = Blueprint('exam_scheduler', __name__)
+PUBLIC = True
+_PUBLIC_ENDPOINTS = frozenset({'exam_scheduler.public_overview', 'exam_scheduler.public_overview_csv'})
 MAX_SESSION_DAYS = 62
 MAX_IMPORT_FILES = 100
 MAX_IMPORT_BYTES = 2 * 1024 * 1024
@@ -99,6 +101,10 @@ def current_faculty(conn):
 def _require_coordinator():
     """Fail closed: without host-provided checks nothing is allowed."""
     services = _services()
+    if request.method == 'GET' and request.endpoint in _PUBLIC_ENDPOINTS:
+        if 'db' not in services:
+            return _error('Database unavailable.', 503)
+        return None
     is_admin = services.get('is_admin')
     if not is_admin or not is_admin() or 'db' not in services:
         return _error('Sign in as an administrator to plan exam sessions.', 401, login='/admin')
@@ -881,6 +887,38 @@ def overview():
 def overview_csv():
     with _db() as conn:
         exams = _overview_exams(conn)
+        start, end, code = _overview_args()
+        name = csv_export.overview_filename(conn, request.args, start, end, code)
+    return csv_export.overview_export_csv(exams, name)
+
+
+_PUBLIC_FIELDS = (
+    'id', 'faculty_code', 'faculty_name', 'period_id', 'session_name', 'series',
+    'section', 'specialization', 'year', 'date', 'slot', 'sub_slot', 'room',
+    'room_name', 'building', 'subject', 'professor', 'groups', 'students',
+    'duration', 'spacing', 'status',
+)
+
+
+def _public_exams(conn):
+    return [{k: e.get(k) for k in _PUBLIC_FIELDS}
+            for e in _overview_exams(conn) if e['status'] == 'confirmed']
+
+
+@blueprint.get('/public/overview')
+def public_overview():
+    """Public read-only schedule of confirmed exams for students and guests."""
+    with _db() as conn:
+        periods = [{'id': p['id'], 'name': p['name'], 'date_from': p['date_from'], 'date_to': p['date_to']}
+                   for p in store.periods(conn)]
+        return jsonify(exams=_public_exams(conn), faculties=store.faculties(conn),
+                       periods=periods, slots=store.get_slots(conn))
+
+
+@blueprint.get('/public/overview.csv')
+def public_overview_csv():
+    with _db() as conn:
+        exams = [{**e, 'reason': ''} for e in _public_exams(conn)]
         start, end, code = _overview_args()
         name = csv_export.overview_filename(conn, request.args, start, end, code)
     return csv_export.overview_export_csv(exams, name)

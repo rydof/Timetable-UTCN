@@ -142,7 +142,7 @@ function SeriesTable({ series }) {
   )
 }
 
-export default function OverviewView({ call, detail, faculty, lockedFaculty, onOpenFaculty, sessionsVersion, today: todayProp }) {
+export default function OverviewView({ call, detail, faculty, lockedFaculty, onOpenFaculty, sessionsVersion, publicMode = false, today: todayProp }) {
   const today = todayProp || todayIso()
   const openSession = detail?.session
   // With a session open, start on it.
@@ -180,7 +180,8 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
   useEffect(() => {
     let current = true
     setError('')
-    call('/overview' + (queryString ? `?${queryString}` : '')).then((res) => {
+    const endpoint = publicMode ? '/public/overview' : '/overview'
+    call(endpoint + (queryString ? `?${queryString}` : '')).then((res) => {
       if (!current) return
       if (res.ok) setData(res.data)
       else if (res.status !== 401) setError(res.data?.error || 'The exams could not be loaded.')
@@ -188,7 +189,7 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
     return () => {
       current = false
     }
-  }, [call, queryString, sessionsVersion])
+  }, [call, queryString, sessionsVersion, publicMode])
 
   const exams = data?.exams || []
   // Each menu offers what the menus before it leave: faculty, then
@@ -398,28 +399,32 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
             />
           </label>
         </div>
-        <div className="ep-chips" role="group" aria-label="Show exams by status">
-          <button
-            type="button"
-            className={'ep-chip' + (!status ? ' on' : '')}
-            aria-pressed={!status}
-            onClick={() => setStatus('')}
-          >
-            All <span className="ep-chip-count">{counts.total}</span>
-          </button>
-          {STATUS_ORDER.map((s) => (
-            <button
-              key={s}
-              type="button"
-              className={`ep-chip ep-chip-${s}` + (status === s ? ' on' : '')}
-              aria-pressed={status === s}
-              disabled={!counts[s] && status !== s}
-              title={STATUS_HELP[s]}
-              onClick={() => setStatus(status === s ? '' : s)}
-            >
-              {STATUS_SHORT[s]} <span className="ep-chip-count">{counts[s]}</span>
-            </button>
-          ))}
+        <div className="ep-chips" role="group" aria-label={publicMode ? 'Actions' : 'Show exams by status'}>
+          {!publicMode && (
+            <>
+              <button
+                type="button"
+                className={'ep-chip' + (!status ? ' on' : '')}
+                aria-pressed={!status}
+                onClick={() => setStatus('')}
+              >
+                All <span className="ep-chip-count">{counts.total}</span>
+              </button>
+              {STATUS_ORDER.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`ep-chip ep-chip-${s}` + (status === s ? ' on' : '')}
+                  aria-pressed={status === s}
+                  disabled={!counts[s] && status !== s}
+                  title={STATUS_HELP[s]}
+                  onClick={() => setStatus(status === s ? '' : s)}
+                >
+                  {STATUS_SHORT[s]} <span className="ep-chip-count">{counts[s]}</span>
+                </button>
+              ))}
+            </>
+          )}
           <span className="ep-chips-end">
             {filtered && (
               <button type="button" className="ep-link" onClick={clearFilters}>
@@ -429,7 +434,7 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
             <a
               className="btn ghost"
               title={filtered ? 'Exports the exams shown, with these filters' : 'Exports every exam of the period'}
-              href={href('/overview.csv' + (exportQs.toString() ? `?${exportQs}` : ''))}
+              href={href((publicMode ? '/public/overview.csv' : '/overview.csv') + (exportQs.toString() ? `?${exportQs}` : ''))}
             >
               Export CSV
             </a>
@@ -465,7 +470,9 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
                 <strong>No exams {period === ALL ? 'yet' : 'in this period'}.</strong>
               </p>
               <p className="ep-hint">
-                Exams appear here as soon as a faculty imports its files, for every faculty.
+                {publicMode
+                  ? 'Confirmed exams appear here once a faculty publishes its schedule.'
+                  : 'Exams appear here as soon as a faculty imports its files, for every faculty.'}
               </p>
               {period !== ALL && (
                 <button type="button" className="btn" onClick={() => setPeriod(ALL)}>
@@ -517,9 +524,10 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
                     <span className="ep-faculty-name">{group.name}</span>
                   </button>
                   <span className="ep-hint">
-                    {plural(group.series.length, 'series', 'series')} · {countsText(statusCounts(list))}
+                    {plural(group.series.length, 'series', 'series')} ·{' '}
+                    {publicMode ? plural(list.length, 'exam') : countsText(statusCounts(list))}
                   </span>
-                  {onOpenFaculty && (!lockedFaculty || own) && (
+                  {!publicMode && onOpenFaculty && (!lockedFaculty || own) && (
                     <button type="button" className="ep-link ep-no-print" onClick={() => onOpenFaculty(group.code)}>
                       {own ? 'Open my sessions' : `Open ${group.code} sessions`}
                     </button>

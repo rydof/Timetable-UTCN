@@ -192,10 +192,14 @@ describe('Exam sessions plugin', () => {
     expect(await screen.findByText(/cti.csv, row 3:/)).toBeTruthy()
   })
 
-  it('asks secretaries without an admin session to sign in', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => respond(401, { error: 'Sign in' })))
+  it('shows the public exam schedule and Staff sign in link without an admin session', async () => {
+    vi.stubGlobal('fetch', server({
+      'GET /config': () => respond(401, { error: 'Sign in' }),
+      'GET /public/overview': () => respond(200, { exams: [], periods: [], faculties: [], slots: [] })
+    }))
     render(<ExamsApp />)
-    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeTruthy()
+    await screen.findByRole('heading', { name: 'Exam schedule' })
+    expect(screen.getByRole('link', { name: 'Staff sign in' }).getAttribute('href')).toBe('/admin')
   })
 
   it('groups exams by day and describes changes', () => {
@@ -1098,7 +1102,8 @@ describe('demo role switcher', () => {
     expect(screen.queryByRole('button', { name: 'Manage sessions' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Normal user' }))
-    await screen.findByText(/Only secretaries with an administrator account/)
+    await screen.findByRole('heading', { name: 'Exam schedule' })
+    expect(screen.getByRole('link', { name: 'Staff sign in' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Demo view' })).toBeTruthy()
   })
 })

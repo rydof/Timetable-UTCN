@@ -308,7 +308,7 @@ export default function ExamsApp() {
 
   if (signIn) {
     return (
-      <section className="exam-planner">
+      <section className="exam-planner" aria-labelledby="ep-title">
         {isDemo && (
           <DemoBar
             role={demoRole}
@@ -318,14 +318,18 @@ export default function ExamsApp() {
             onSwitchEmail={switchDemoEmail}
           />
         )}
-        <div className="ep-card ep-signin">
-          <h2>Exam sessions</h2>
-          <p>Only secretaries with an administrator account can plan exam sessions.</p>
-          <a className="btn primary" href="/admin">
-            Sign in
-          </a>
-          <p className="ep-hint">Then come back to this tab.</p>
-        </div>
+        <header className="ep-head">
+          <div>
+            <h2 id="ep-title">Exam schedule</h2>
+            <p>Confirmed exams across every faculty. Filter by faculty, specialization, year, or series.</p>
+          </div>
+          <div className="ep-head-tools">
+            <a className="btn ghost" href="/admin">
+              Staff sign in
+            </a>
+          </div>
+        </header>
+        <OverviewView call={call} publicMode />
       </section>
     )
   }
