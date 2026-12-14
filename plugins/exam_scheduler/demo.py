@@ -146,7 +146,9 @@ def create_app(db_path=None, fresh=False, sample_set=samples.DEMO, timetable=Non
     def index():
         if not (DIST / 'index.html').exists():
             return ('Build the frontend first: cd frontend && npm ci && npm run build', 503)
-        return send_from_directory(DIST, 'index.html')
+        resp = send_from_directory(DIST, 'index.html')
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
 
     @app.get('/assets/<path:name>')
     def assets(name):

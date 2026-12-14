@@ -242,6 +242,7 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
   const [invalid, setInvalid] = useState([])
   const headerHeight = usePageHeaderHeight()
   const [conflicts, setConflicts] = useState([])
+  const roomById = useMemo(() => new Map((detail?.rooms || []).map((r) => [r.id, r])), [detail?.rooms])
 
   useEffect(() => {
     setMessage(null)
@@ -265,7 +266,6 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
   if (!detail) return <div className="ep-empty"><p>Loading…</p></div>
 
   const { session, exams, rooms, slots, last_run: run } = detail
-  const roomById = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms])
   const roomName = (id) => {
     const room = roomById.get(id)
     return room ? room.label || room.name : 'a room no longer in the list'

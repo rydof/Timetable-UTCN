@@ -1141,3 +1141,37 @@ describe('outlook faculty lock', () => {
     expect(screen.queryByRole('button', { name: 'Manage faculties' })).toBeNull()
   })
 })
+
+
+describe('ResultView hook stability', () => {
+  it('transitions from detail=null to loaded detail without hook errors', () => {
+    const { rerender } = render(
+      <ResultView
+        call={vi.fn()}
+        config={{}}
+        detail={null}
+        setDetail={vi.fn()}
+        sessionId={5}
+        goToSession={vi.fn()}
+        setSessionId={vi.fn()}
+        setView={vi.fn()}
+        fixExam={vi.fn()}
+      />
+    )
+    expect(screen.getByText('Loading…')).toBeTruthy()
+    rerender(
+      <ResultView
+        call={vi.fn()}
+        config={{}}
+        detail={detail}
+        setDetail={vi.fn()}
+        sessionId={5}
+        goToSession={vi.fn()}
+        setSessionId={vi.fn()}
+        setView={vi.fn()}
+        fixExam={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Run again' })).toBeTruthy()
+  })
+})
