@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { href } from './examApi'
+import CalendarExportDialog from './CalendarExportDialog'
 import StatusBadge from './StatusBadge'
 import {
   SECTION_NAMES,
@@ -160,6 +161,7 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
   const [status, setStatus] = useState('')
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState({})
+  const [icsOpen, setIcsOpen] = useState(false)
 
   // Every session of the university, the open one included before the list loads.
   const allSessions = useMemo(() => {
@@ -229,6 +231,8 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
     matches(query, e.subject, e.professor, e.series, e.groups, e.specialization || '', e.room || '', e.building || '')
   )
   const shown = searched.filter((e) => !status || e.status === status)
+  const confirmedShown = shown.filter((e) => e.status === 'confirmed' && e.slot)
+  const hasNarrowFilter = Boolean(seriesValue || query.trim())
   const counts = statusCounts(searched)
   const groups = groupOverview(shown)
   // The file holds exactly what the screen shows.
@@ -438,6 +442,15 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
             >
               Export CSV
             </a>
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={confirmedShown.length === 0}
+              title={confirmedShown.length ? 'Export confirmed exams to your calendar (.ics)' : 'No confirmed exams to export'}
+              onClick={() => setIcsOpen(true)}
+            >
+              Add to calendar (.ics)
+            </button>
           </span>
         </div>
       </div>
@@ -538,6 +551,16 @@ export default function OverviewView({ call, detail, faculty, lockedFaculty, onO
             )
           })}
         </>
+      )}
+
+      {icsOpen && (
+        <CalendarExportDialog
+          exams={confirmedShown}
+          hasNarrowFilter={hasNarrowFilter}
+          exportQs={exportQs}
+          publicMode={publicMode}
+          onClose={() => setIcsOpen(false)}
+        />
       )}
     </div>
   )

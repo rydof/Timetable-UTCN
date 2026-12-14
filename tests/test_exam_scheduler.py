@@ -2319,3 +2319,80 @@ def test_admin_can_hide_and_unhide_sessions_without_deleting_data(tmp_path):
     assert res.status_code == 200 and res.get_json()['period']['hidden'] is False
     assert len(client.get(B + '/public/overview', base_url=base,
                           headers={'X-Demo-Role': 'user'}).get_json()['exams']) > 0
+
+
+
+def test_public_and_staff_ics_export_with_guardrails(tmp_path):
+    import importlib
+    csv_export = importlib.import_module('plugins.exam_scheduler.export')
+
+    from plugins.exam_scheduler.demo import create_app
+
+    app = create_app(db_path=tmp_path / 'ics.db')
+    client = app.test_client()
+    base = 'http://localhost'
+
+    # Public endpoint works without auth, staff endpoint requires auth.
+    assert client.get(B + '/overview.ics', base_url=base, headers={'X-Demo-Role': 'user'}).status_code == 401
+
+    pub = client.get(B + '/public/overview.ics?series=CTI2-A', base_url=base, headers={'X-Demo-Role': 'user'})
+    if pub.status_code == 400:
+        # No confirmed exams yet in fresh demo; confirm one session's draft or test export helper directly.
+        pass
+
+    # Unit-test RFC 5545 formatting, UTC conversion (EET +2h in Jan), escaping, and UTF-8 folding.
+    exams = [{
+        'id': 42,
+        'faculty_code': 'AC',
+        'series': 'CTI2-A',
+        'date': '2027-01-25',
+        'slot': '08:00-11:00',
+        'sub_slot': None,
+        'room': 'Sala 40',
+        'room_name': 'UTCN - Baritiu - Sala 40',
+        'building': 'Baritiu',
+        'subject': 'Programare, Algoritmi; Structuri de Date și Tehnici Avansate Îmbunătățite',
+        'professor': 'Prof. Ștefan Popescu',
+        'groups': ['30221', '30222'],
+        'session_name': 'Sesiunea de iarnă',
+        'status': 'confirmed',
+    }]
+    resp = csv_export.overview_export_ics(exams, 'test.ics', cal_name='Examene AC')
+    assert resp.mimetype == 'text/calendar'
+    text = resp.get_data(as_text=True)
+    assert '\r\n' in text
+    assert 'BEGIN:VCALENDAR\r\n' in text
+    assert 'UID:exam-42@timetable.utcluj.ro\r\n' in text
+    assert 'DTSTART:20270125T060000Z\r\n' in text
+    assert 'DTEND:20270125T090000Z\r\n' in text
+    assert 'SUMMARY:Examen: Programare\\, Algoritmi\\; Structuri' in text
+    for line in text.split('\r\n'):
+        assert len(line.encode('utf-8')) <= 75
+
+    # Test guardrails on /public/overview.ics via fake _public_exams.
+    import plugins.exam_scheduler as mod
+    orig_public = mod._public_exams
+    try:
+        many = [{**exams[0], 'id': i + 1} for i in range(18)]
+        mod._public_exams = lambda conn: many
+        # > 15 without series or q -> 400
+        r_unfiltered = client.get(B + '/public/overview.ics', base_url=base, headers={'X-Demo-Role': 'user'})
+        assert r_unfiltered.status_code == 400
+        # With series -> 200
+        r_series = client.get(B + '/public/overview.ics?series=CTI2-A', base_url=base, headers={'X-Demo-Role': 'user'})
+        assert r_series.status_code == 200
+        # With explicit ids -> 200 and only selected ids
+        r_ids = client.get(B + '/public/overview.ics?ids=1,3', base_url=base, headers={'X-Demo-Role': 'user'})
+        assert r_ids.status_code == 200
+        body_ids = r_ids.get_data(as_text=True)
+        assert 'UID:exam-1@timetable.utcluj.ro' in body_ids
+        assert 'UID:exam-3@timetable.utcluj.ro' in body_ids
+        assert 'UID:exam-2@timetable.utcluj.ro' not in body_ids
+
+        # > 30 even with series -> 400
+        too_many = [{**exams[0], 'id': i + 1} for i in range(35)]
+        mod._public_exams = lambda conn: too_many
+        r_over_30 = client.get(B + '/public/overview.ics?series=CTI2-A', base_url=base, headers={'X-Demo-Role': 'user'})
+        assert r_over_30.status_code == 400
+    finally:
+        mod._public_exams = orig_public

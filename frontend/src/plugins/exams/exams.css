@@ -2148,3 +2148,53 @@ a.ep-chip {
   font-size: 12px;
   margin: 0;
 }
+
+/* Calendar (.ics) export modal */
+.ep-ics-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ep-ics-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.ep-ics-list {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+
+.ep-ics-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+
+.ep-ics-row:last-child {
+  border-bottom: none;
+}
+
+.ep-ics-row:hover {
+  background: var(--bg-subtle, rgba(0, 0, 0, 0.03));
+}
+
+.ep-ics-row input[type='checkbox'] {
+  margin-top: 3px;
+}
+
+.ep-ics-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}

@@ -27,7 +27,11 @@ from .model import norm, sub_slots_for
 
 blueprint = Blueprint('exam_scheduler', __name__)
 PUBLIC = True
-_PUBLIC_ENDPOINTS = frozenset({'exam_scheduler.public_overview', 'exam_scheduler.public_overview_csv'})
+_PUBLIC_ENDPOINTS = frozenset({
+    'exam_scheduler.public_overview',
+    'exam_scheduler.public_overview_csv',
+    'exam_scheduler.public_overview_ics',
+})
 MAX_SESSION_DAYS = 62
 MAX_IMPORT_FILES = 100
 MAX_IMPORT_BYTES = 2 * 1024 * 1024
@@ -909,6 +913,58 @@ def overview_csv():
     return csv_export.overview_export_csv(exams, name)
 
 
+def _parse_ics_ids(raw):
+    text = (raw or '').strip()
+    if not text:
+        return None, None
+    parts = [p.strip() for p in text.split(',') if p.strip()]
+    if not parts:
+        return None, None
+    if len(parts) > csv_export.MAX_ICS_EXAMS:
+        return None, f'Too many exams selected (max {csv_export.MAX_ICS_EXAMS} exams per calendar file).'
+    ids = set()
+    for p in parts:
+        if not p.isdigit() or int(p) <= 0:
+            return None, 'Invalid exam id list.'
+        ids.add(int(p))
+    return ids, None
+
+
+def _ics_export_response(conn, exams):
+    exams = [e for e in exams if e.get('status') == 'confirmed' and e.get('slot') and e.get('date')]
+    wanted_ids, err = _parse_ics_ids(request.args.get('ids'))
+    if err:
+        return _error(err, 400)
+    if wanted_ids is not None:
+        exams = [e for e in exams if e['id'] in wanted_ids]
+    else:
+        if len(exams) > csv_export.MAX_ICS_EXAMS:
+            return _error(
+                f'Too many exams ({len(exams)}). Narrow the filters by series or search '
+                f'(max {csv_export.MAX_ICS_EXAMS} exams per calendar file).',
+                400,
+            )
+        has_narrow = bool((request.args.get('series') or '').strip() or (request.args.get('q') or '').strip())
+        if not has_narrow and len(exams) > csv_export.UNFILTERED_ICS_MAX:
+            return _error(
+                f'Too many exams ({len(exams)}) without a series or search filter. '
+                'Select your series or search your group/professor before exporting to calendar.',
+                400,
+            )
+    if not exams:
+        return _error('No confirmed exams match the selection.', 400)
+    start, end, code = _overview_args()
+    filename = csv_export.overview_filename(conn, request.args, start, end, code, ext='.ics')
+    cal_name = filename[:-4] if filename.endswith('.ics') else filename
+    return csv_export.overview_export_ics(exams, filename, cal_name=cal_name)
+
+
+@blueprint.get('/overview.ics')
+def overview_ics():
+    with _db() as conn:
+        return _ics_export_response(conn, _overview_exams(conn))
+
+
 _PUBLIC_FIELDS = (
     'id', 'faculty_code', 'faculty_name', 'period_id', 'session_name', 'series',
     'section', 'specialization', 'year', 'date', 'slot', 'sub_slot', 'room',
@@ -939,6 +995,12 @@ def public_overview_csv():
         start, end, code = _overview_args()
         name = csv_export.overview_filename(conn, request.args, start, end, code)
     return csv_export.overview_export_csv(exams, name)
+
+
+@blueprint.get('/public/overview.ics')
+def public_overview_ics():
+    with _db() as conn:
+        return _ics_export_response(conn, _public_exams(conn))
 
 
 @blueprint.get('/template.csv')

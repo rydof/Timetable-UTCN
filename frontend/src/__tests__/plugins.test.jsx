@@ -196,7 +196,7 @@ describe('Exam sessions plugin', () => {
   it('shows the public exam schedule and Staff sign in link without an admin session', async () => {
     vi.stubGlobal('fetch', server({
       'GET /config': () => respond(401, { error: 'Sign in' }),
-      'GET /public/overview': () => respond(200, { exams: [], periods: [], faculties: [], slots: [] })
+      'GET /public/overview?from=2027-01-01': () => respond(200, { exams: [], periods: [], faculties: [], slots: [] })
     }))
     render(<ExamsApp />)
     await screen.findByRole('heading', { name: 'Exam schedule' })
@@ -1198,6 +1198,86 @@ describe('SessionsDialog hide/show', () => {
     fireEvent.click(await within(dialog).findByRole('button', { name: /Hide Winter 2027/ }))
     await within(dialog).findByText('Hidden')
     expect(within(dialog).getByRole('button', { name: /Show Winter 2027/ })).toBeTruthy()
+    vi.unstubAllGlobals()
+  })
+})
+
+
+describe('CalendarExportDialog in OverviewView', () => {
+  const makeExam = (id, series = 'CTI2-A') => ({
+    id,
+    faculty_code: 'AC',
+    faculty_name: 'Automation',
+    period_id: 1,
+    session_name: 'Winter 2027',
+    series,
+    section: 'RO',
+    specialization: 'CTI',
+    year: 2,
+    date: '2027-01-25',
+    slot: '08:00-11:00',
+    sub_slot: null,
+    room: 'Sala 40',
+    room_name: 'UTCN - Baritiu - Sala 40',
+    building: 'Baritiu',
+    subject: `Subject ${id}`,
+    professor: 'Prof. Pop',
+    groups: ['30221'],
+    students: 30,
+    duration: 120,
+    spacing: 0,
+    status: 'confirmed'
+  })
+
+  it('warns when > 15 unfiltered confirmed exams are shown', async () => {
+    const exams = Array.from({ length: 16 }, (_, i) => makeExam(i + 1))
+    vi.stubGlobal('fetch', server({
+      'GET /public/overview?from=2027-01-01': () => respond(200, {
+        exams,
+        faculties: [{ code: 'AC', name: 'Automation' }],
+        periods: [{ id: 1, name: 'Winter 2027', date_from: '2027-01-25', date_to: '2027-01-29' }],
+        slots: ['08:00-11:00']
+      })
+    }))
+    const { default: OverviewView } = await import('../plugins/exams/OverviewView')
+    const call = async (path) => {
+      const res = await fetch('/api/plugins/exam_scheduler' + path)
+      return { ok: res.ok, status: res.status, data: await res.json() }
+    }
+    render(<OverviewView call={call} publicMode today="2027-01-01" />)
+    const btn = await screen.findByRole('button', { name: 'Add to calendar (.ics)' })
+    fireEvent.click(btn)
+    const dialog = await screen.findByRole('dialog', { name: 'Add to calendar (.ics)' })
+    expect(within(dialog).getByText(/confirmed exams shown right now/i)).toBeTruthy()
+    expect(within(dialog).queryByRole('link', { name: /Download \.ics/ })).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('lets students uncheck exams and updates ids= in download href', async () => {
+    const exams = [makeExam(10), makeExam(20)]
+    vi.stubGlobal('fetch', server({
+      'GET /public/overview?from=2027-01-01': () => respond(200, {
+        exams,
+        faculties: [{ code: 'AC', name: 'Automation' }],
+        periods: [{ id: 1, name: 'Winter 2027', date_from: '2027-01-25', date_to: '2027-01-29' }],
+        slots: ['08:00-11:00']
+      })
+    }))
+    const { default: OverviewView } = await import('../plugins/exams/OverviewView')
+    const call = async (path) => {
+      const res = await fetch('/api/plugins/exam_scheduler' + path)
+      return { ok: res.ok, status: res.status, data: await res.json() }
+    }
+    render(<OverviewView call={call} publicMode today="2027-01-01" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to calendar (.ics)' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add to calendar (.ics)' })
+    expect(within(dialog).getByText('2 of 2 confirmed exams selected')).toBeTruthy()
+    const checkboxes = within(dialog).getAllByRole('checkbox')
+    fireEvent.click(checkboxes[0])
+    expect(within(dialog).getByText('1 of 2 confirmed exams selected')).toBeTruthy()
+    const link = within(dialog).getByRole('link', { name: 'Download .ics (1)' })
+    expect(link.getAttribute('href')).toContain('/public/overview.ics?')
+    expect(link.getAttribute('href')).toContain('ids=20')
     vi.unstubAllGlobals()
   })
 })
