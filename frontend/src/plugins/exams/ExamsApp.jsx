@@ -152,6 +152,7 @@ function DemoBar({ role, email, secretaries, onSwitch, onSwitchEmail }) {
       </div>
       {role === 'secretary' && secretaries.length > 0 && (
         <select
+          className="ep-demo-select"
           aria-label="Demo Outlook account"
           value={email}
           onChange={(e) => onSwitchEmail(e.target.value)}

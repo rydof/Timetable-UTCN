@@ -2110,17 +2110,41 @@ a.ep-chip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
-  padding: 8px 12px;
+  gap: 8px 12px;
+  padding: 8px 14px;
   margin-bottom: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
 }
 .ep-demo-label {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   color: var(--text-dim);
+}
+.ep-demo-bar .ep-chip {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+.ep-demo-select {
+  height: 30px;
+  line-height: 28px;
+  padding: 0 12px;
+  margin: 0;
+  width: auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-family: inherit;
+  border-radius: 999px;
+  border: 1px solid var(--border-2);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.ep-demo-bar .ep-hint {
+  font-size: 12px;
+  margin: 0;
 }
