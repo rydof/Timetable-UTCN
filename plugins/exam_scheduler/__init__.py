@@ -372,8 +372,9 @@ def _period_or_error(conn, period_id):
 @blueprint.get('/periods')
 def list_periods():
     """Every shared session, with the current faculty's part when one is chosen."""
+    include_hidden = (request.args.get('include_hidden') == '1') and can_manage_sessions()
     with _db() as conn:
-        return jsonify(periods=store.periods(conn, current_faculty(conn)))
+        return jsonify(periods=store.periods(conn, current_faculty(conn), include_hidden=include_hidden))
 
 
 @blueprint.post('/periods')
@@ -393,7 +394,7 @@ def create_period():
                           409, period_id=same)
         period_id = store.create_period(conn, start.isoformat(), end.isoformat(), name)
         return jsonify(period=store.get_period(conn, period_id),
-                       periods=store.periods(conn, current_faculty(conn)))
+                       periods=store.periods(conn, current_faculty(conn), include_hidden=True))
 
 
 @blueprint.post('/periods/<int:period_id>/dates')
@@ -416,7 +417,7 @@ def update_period_dates(period_id):
         except ValueError as exc:
             return _error(str(exc), 409)
         return jsonify(period=store.get_period(conn, period_id),
-                       periods=store.periods(conn, current_faculty(conn)))
+                       periods=store.periods(conn, current_faculty(conn), include_hidden=True))
 
 
 @blueprint.post('/periods/<int:period_id>/rename')
@@ -430,7 +431,23 @@ def rename_period(period_id):
             return error
         store.rename_period(conn, period_id, name)
         return jsonify(period=store.get_period(conn, period_id),
-                       periods=store.periods(conn, current_faculty(conn)))
+                       periods=store.periods(conn, current_faculty(conn), include_hidden=True))
+
+
+@blueprint.post('/periods/<int:period_id>/hide')
+def hide_period(period_id):
+    if not can_manage_sessions():
+        return _error(SESSIONS_FORBIDDEN, 403)
+    hidden = _body().get('hidden')
+    if not isinstance(hidden, bool):
+        return _error('"hidden" must be true or false.')
+    with _db() as conn:
+        _, error = _period_or_error(conn, period_id)
+        if error:
+            return error
+        store.set_period_hidden(conn, period_id, hidden)
+        return jsonify(period=store.get_period(conn, period_id),
+                       periods=store.periods(conn, current_faculty(conn), include_hidden=True))
 
 
 @blueprint.post('/periods/<int:period_id>/delete')
@@ -447,7 +464,7 @@ def delete_period(period_id):
             return _error(f'Faculties still have {count} exam(s) in this session. Each faculty removes its '
                           'own exams first.', 409)
         store.delete_period(conn, period_id)
-        return jsonify(periods=store.periods(conn, current_faculty(conn)))
+        return jsonify(periods=store.periods(conn, current_faculty(conn), include_hidden=True))
 
 
 @blueprint.post('/periods/<int:period_id>/open')

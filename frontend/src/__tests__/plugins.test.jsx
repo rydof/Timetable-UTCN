@@ -1176,3 +1176,28 @@ describe('ResultView hook stability', () => {
     expect(screen.getByRole('button', { name: 'Run again' })).toBeTruthy()
   })
 })
+
+
+describe('SessionsDialog hide/show', () => {
+  it('loads include_hidden=1 and toggles Hide/Show', async () => {
+    let hidden = false
+    const makePeriod = () => ({
+      id: 3, name: 'Winter 2027', date_from: '2027-01-25', date_to: '2027-01-29',
+      hidden, faculties: []
+    })
+    vi.stubGlobal('fetch', server({
+      'GET /periods?include_hidden=1': () => respond(200, { periods: [makePeriod()] }),
+      'POST /periods/3/hide': ({ body }) => {
+        hidden = JSON.parse(body).hidden
+        return respond(200, { period: makePeriod(), periods: [makePeriod()] })
+      }
+    }))
+    render(<ExamsApp />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage sessions' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Exam sessions' })
+    fireEvent.click(await within(dialog).findByRole('button', { name: /Hide Winter 2027/ }))
+    await within(dialog).findByText('Hidden')
+    expect(within(dialog).getByRole('button', { name: /Show Winter 2027/ })).toBeTruthy()
+    vi.unstubAllGlobals()
+  })
+})

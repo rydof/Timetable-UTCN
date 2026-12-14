@@ -2276,3 +2276,46 @@ def test_public_overview_shows_only_confirmed_exams_without_auth(tmp_path):
     pub1 = client.get(B + '/public/overview', base_url=base, headers={'X-Demo-Role': 'user'})
     assert pub1.status_code == 200 and len(pub1.get_json()['exams']) == 1
     assert pub1.get_json()['exams'][0]['status'] == 'confirmed'
+
+
+def test_admin_can_hide_and_unhide_sessions_without_deleting_data(tmp_path):
+    from plugins.exam_scheduler import demo
+    app = demo.create_app(tmp_path / 'hide.db')
+    client = app.test_client()
+    base = 'http://127.0.0.1:5050'
+
+    p_id = client.post(B + '/periods', base_url=base, headers={'X-Demo-Role': 'admin'},
+                       json={'date_from': '2027-01-25', 'date_to': '2027-01-29', 'name': 'Winter 2027'}).get_json()['period']['id']
+    sid = client.post(B + f'/periods/{p_id}/open', base_url=base,
+                      headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}, json={}).get_json()['session']['id']
+    client.post(B + f'/sessions/{sid}/import', base_url=base,
+                headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'},
+                json={'files': [{'filename': 'ac-cti2-a.csv', 'content': FIXTURE.read_sample('ac-cti2-a.csv')}]})
+    client.post(B + f'/sessions/{sid}/run', base_url=base, headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}, json={})
+    client.post(B + f'/sessions/{sid}/confirm', base_url=base, headers={'X-Demo-Role': 'admin', 'X-Faculty': 'AC'}, json={})
+
+    # Secretary cannot hide
+    assert client.post(B + f'/periods/{p_id}/hide', base_url=base,
+                       headers={'X-Demo-Role': 'secretary'}, json={'hidden': True}).status_code == 403
+
+    # Admin hides
+    res = client.post(B + f'/periods/{p_id}/hide', base_url=base,
+                      headers={'X-Demo-Role': 'admin'}, json={'hidden': True})
+    assert res.status_code == 200 and res.get_json()['period']['hidden'] is True
+
+    # Hidden from secretary, overview, and public overview
+    assert client.get(B + '/periods', base_url=base, headers={'X-Demo-Role': 'secretary'}).get_json()['periods'] == []
+    assert client.get(B + '/overview', base_url=base, headers={'X-Demo-Role': 'secretary'}).get_json()['exams'] == []
+    assert client.get(B + '/public/overview', base_url=base, headers={'X-Demo-Role': 'user'}).get_json()['exams'] == []
+
+    # Still visible to admin with include_hidden=1
+    admin_periods = client.get(B + '/periods?include_hidden=1', base_url=base,
+                               headers={'X-Demo-Role': 'admin'}).get_json()['periods']
+    assert len(admin_periods) == 1 and admin_periods[0]['hidden'] is True
+
+    # Unhide restores everything intact
+    res = client.post(B + f'/periods/{p_id}/hide', base_url=base,
+                      headers={'X-Demo-Role': 'admin'}, json={'hidden': False})
+    assert res.status_code == 200 and res.get_json()['period']['hidden'] is False
+    assert len(client.get(B + '/public/overview', base_url=base,
+                          headers={'X-Demo-Role': 'user'}).get_json()['exams']) > 0

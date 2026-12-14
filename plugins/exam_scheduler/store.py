@@ -12,7 +12,7 @@ from datetime import date, datetime, timezone
 
 from .model import DEFAULT_SLOTS, norm, room_display, slot_minutes, sub_slots_for
 
-SCHEMA_VERSION = '7'
+SCHEMA_VERSION = '8'
 
 # The twelve faculties of UTCN: nine in Cluj-Napoca, three at the North
 # University Centre in Baia Mare. Codes follow the faculties' own sites
@@ -50,7 +50,7 @@ SCHEMA = (
     # of it (exam_sessions), created when the faculty first opens it.
     """CREATE TABLE IF NOT EXISTS exam_periods (
         id INTEGER PRIMARY KEY, name TEXT, date_from TEXT NOT NULL, date_to TEXT NOT NULL,
-        created_at TEXT NOT NULL)""",
+        created_at TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS exam_sessions (
         id INTEGER PRIMARY KEY, faculty_code TEXT NOT NULL, date_from TEXT NOT NULL,
         date_to TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created_at TEXT NOT NULL,
@@ -120,7 +120,8 @@ def ensure_schema(conn):
                                ('exam_rooms', 'blocked', 'blocked INTEGER NOT NULL DEFAULT 0'),
                                ('exam_sessions', 'name', 'name TEXT'),
                                ('exam_sessions', 'period_id', 'period_id INTEGER'),
-                               ('exam_exams', 'section', 'section TEXT')):
+                               ('exam_exams', 'section', 'section TEXT'),
+                               ('exam_periods', 'hidden', 'hidden INTEGER NOT NULL DEFAULT 0')):
         if column not in {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}:
             conn.execute(f'ALTER TABLE {table} ADD COLUMN {ddl}')
     _link_sessions_to_periods(conn)
@@ -414,7 +415,7 @@ def clean_session_name(text):
 
 # ── Shared sessions (the same for every faculty) ─────────────────────────
 
-def periods(conn, faculty=None):
+def periods(conn, faculty=None, include_hidden=False):
     """Every shared session, newest first, with the faculties that have
     exams in it and, for ``faculty``, its own part (session_id, counts)."""
     parts_by_period = {}
@@ -424,10 +425,12 @@ def periods(conn, faculty=None):
                                      WHERE e.session_id = s.id) AS confirmed
                              FROM exam_sessions s ORDER BY s.faculty_code"""):
         parts_by_period.setdefault(p['period_id'], []).append(p)
+    where = '' if include_hidden else ' WHERE hidden = 0'
     result = []
-    for row in conn.execute('SELECT id, name, date_from, date_to, created_at FROM exam_periods '
+    for row in conn.execute(f'SELECT id, name, date_from, date_to, created_at, hidden FROM exam_periods{where} '
                             'ORDER BY date_from DESC, id DESC').fetchall():
         period = dict(row)
+        period['hidden'] = bool(period['hidden'])
         parts = parts_by_period.get(row['id'], [])
         period['faculties'] = [{'code': p['faculty_code'], 'exams': p['exams'], 'confirmed': p['confirmed']}
                                for p in parts if p['exams']]
@@ -441,7 +444,15 @@ def periods(conn, faculty=None):
 
 def get_period(conn, period_id):
     row = conn.execute('SELECT * FROM exam_periods WHERE id = ?', (period_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    period = dict(row)
+    period['hidden'] = bool(period.get('hidden'))
+    return period
+
+
+def set_period_hidden(conn, period_id, hidden):
+    conn.execute('UPDATE exam_periods SET hidden = ? WHERE id = ?', (int(bool(hidden)), period_id))
 
 
 def create_period(conn, date_from, date_to, name=None):
@@ -944,11 +955,12 @@ def save_run(conn, session_id, placements, summary):
 NO_SERIES = '(no series)'
 
 
-def all_sessions(conn):
+def all_sessions(conn, include_hidden=False):
     """Every faculty's part of every shared session, newest first."""
-    rows = conn.execute("""SELECT s.id, s.faculty_code, s.period_id, p.name, p.date_from, p.date_to,
+    where = '' if include_hidden else ' WHERE p.hidden = 0'
+    rows = conn.execute(f"""SELECT s.id, s.faculty_code, s.period_id, p.name, p.date_from, p.date_to,
                                   (SELECT COUNT(*) FROM exam_exams e WHERE e.session_id = s.id) AS exams
-                           FROM exam_sessions s JOIN exam_periods p ON p.id = s.period_id
+                           FROM exam_sessions s JOIN exam_periods p ON p.id = s.period_id{where}
                            ORDER BY p.date_from DESC, s.faculty_code""")
     return [dict(r) for r in rows]
 
@@ -960,7 +972,7 @@ def _series_sort_key(text):
     return (0, [(0, int(p), '') if p.isdigit() else (1, 0, p) for p in re.split(r'(\d+)', norm(text)) if p])
 
 
-def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None):
+def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None, include_hidden=False):
     """Every exam of every faculty, with where it stands, sorted by faculty,
     series, day, interval and subject.
 
@@ -970,13 +982,16 @@ def overview(conn, date_from=None, date_to=None, faculty=None, period_id=None):
     """
     query = """SELECT e.id, e.subject, e.professor, e.series, e.groups_json, e.students, e.spacing,
                       e.duration, e.date, e.specialization, e.year, e.section, s.faculty_code, s.id AS session_id,
-                      (SELECT name FROM exam_periods WHERE id = s.period_id) AS session_name,
+                      p.name AS session_name,
                       s.period_id,
                       s.last_run, b.slot AS b_slot, b.room_id AS b_room, a.slot AS a_slot, a.room_id AS a_room
                FROM exam_exams e JOIN exam_sessions s ON s.id = e.session_id
+               JOIN exam_periods p ON p.id = s.period_id
                LEFT JOIN exam_bookings b ON b.exam_id = e.id AND b.date = e.date
                LEFT JOIN exam_assignments a ON a.exam_id = e.id AND a.date = e.date WHERE 1 = 1"""
     params = []
+    if not include_hidden:
+        query += ' AND p.hidden = 0'
     if date_from:
         query += ' AND e.date >= ?'
         params.append(date_from)

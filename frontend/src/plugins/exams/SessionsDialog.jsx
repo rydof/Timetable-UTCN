@@ -28,7 +28,7 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
 
   useEffect(() => {
     let current = true
-    call('/periods').then((res) => {
+    call('/periods?include_hidden=1').then((res) => {
       if (!current) return
       if (res.ok) setList(res.data.periods)
       else setMessage({ error: true, text: res.data?.error || 'The sessions could not be loaded.' })
@@ -86,6 +86,20 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
     }
     setEditingDates(null)
     changed(res.data.periods, `Updated dates for ${sessionTitle(res.data.period)}.`)
+  }
+
+  async function toggleHidden(p) {
+    setBusy(true)
+    const res = await call(`/periods/${p.id}/hide`, { hidden: !p.hidden })
+    setBusy(false)
+    if (res.ok) {
+      changed(
+        res.data.periods,
+        !p.hidden
+          ? `${sessionTitle(p)} hidden from secretaries and students.`
+          : `${sessionTitle(p)} is visible again.`
+      )
+    } else setMessage({ error: true, text: res.data?.error || 'Could not update session visibility.' })
   }
 
   async function remove(p) {
@@ -196,6 +210,7 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
                       <span className="ep-manage-item">
                         <strong>
                           {sessionTitle(p)} <span className={`ep-phase ${phase}`}>{PHASE_LABEL[phase]}</span>
+                          {p.hidden && <span className="ep-badge">Hidden</span>}
                         </strong>
                         <span className="ep-hint">
                           {p.name ? `${periodText(p.date_from, p.date_to)} · ` : ''}
@@ -222,6 +237,15 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
                               aria-label={`Edit dates for ${sessionTitle(p)}`}
                             >
                               Edit dates
+                            </button>
+                            <button
+                              type="button"
+                              className="ep-link"
+                              disabled={busy}
+                              onClick={() => toggleHidden(p)}
+                              aria-label={`${p.hidden ? 'Show' : 'Hide'} ${sessionTitle(p)}`}
+                            >
+                              {p.hidden ? 'Show' : 'Hide'}
                             </button>
                           </>
                         )}
