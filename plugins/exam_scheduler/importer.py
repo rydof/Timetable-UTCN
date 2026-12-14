@@ -293,7 +293,7 @@ def parse_file(filename, content, date_from, date_to):
     return ([] if errors else rows), errors
 
 
-def manual_exam(fields, date_from, date_to, existing=()):
+def manual_exam(fields, date_from, date_to, existing=(), exclude_id=None):
     """An exam typed in the "Add an exam" form: (row, errors). ``existing``:
     the session's exams; the same exam twice, or a series in two sections,
     is refused as on import."""
@@ -304,12 +304,13 @@ def manual_exam(fields, date_from, date_to, existing=()):
     row = _row(raw, MANUAL_FILE, 'form', date_from, date_to, errors.append, FORM_NAMES)
     if errors or row is None:
         return None, errors
-    same = next((e for e in existing if e['key'] == row['key']), None)
+    others = [e for e in existing if exclude_id is None or e.get('id') != exclude_id]
+    same = next((e for e in others if e['key'] == row['key']), None)
     if same:
         where = 'added by hand' if same['source_file'] == MANUAL_FILE else f'from {same["source_file"]}'
         return None, [f'This exam is already in the session ({where}): same code, or same subject, '
                       'professor and groups or series.']
-    other = next((e for e in existing if norm(e['series'] or '') == norm(row['series'])
+    other = next((e for e in others if norm(e['series'] or '') == norm(row['series'])
                   and e.get('section') != row['section']), None)
     if other:
         return None, [f'Series {row["series"]} is in the {_section_text(other.get("section"))}; '
@@ -376,3 +377,54 @@ def parse_period(value):
         return date.fromisoformat(str(value))
     except ValueError:
         return None
+
+
+_PROF_TITLES = frozenset({
+    'prof', 'conf', 'sl', 'asist', 'dr', 'ing', 'acad', 'lect', 'lector', 'univ', 'habil', 'cs',
+})
+
+
+def _prof_tokens(name):
+    cleaned = re.sub(r'[.,;:/()\-]+', ' ', norm(name))
+    return [t for t in cleaned.split() if t and t not in _PROF_TITLES]
+
+
+def _profs_similar(a, b):
+    if norm(a) == norm(b):
+        return False
+    ta, tb = _prof_tokens(a), _prof_tokens(b)
+    if not ta or not tb:
+        return False
+    if set(ta) == set(tb):
+        return True
+    if len(ta) >= 2 and len(tb) >= 2:
+        long_a = {t for t in ta if len(t) >= 3}
+        long_b = {t for t in tb if len(t) >= 3}
+        shared = long_a & long_b
+        if shared:
+            rem_a = [t for t in ta if t not in shared]
+            rem_b = [t for t in tb if t not in shared]
+            if rem_a and rem_b and any(x[0] == y[0] for x in rem_a for y in rem_b):
+                return True
+    return False
+
+
+def find_professor_warnings(rows, other_professors):
+    """Non-blocking warnings when imported professor names closely resemble
+    another faculty's professor in the same period (e.g. 'A. Popescu' vs
+    'Popescu Andrei' or 'Conf. dr. A. Popescu')."""
+    warnings = []
+    seen = set()
+    for row in rows:
+        prof = row.get('professor') or ''
+        for other_name, other_fac in other_professors:
+            if _profs_similar(prof, other_name):
+                key = (norm(prof), norm(other_name), other_fac)
+                if key not in seen:
+                    seen.add(key)
+                    warnings.append(
+                        f'Professor "{prof}" looks similar to "{other_name}" ({other_fac}): '
+                        'use the exact same spelling if they are the same person so cross-faculty '
+                        'clashes are caught.'
+                    )
+    return warnings

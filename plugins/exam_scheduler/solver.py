@@ -41,11 +41,12 @@ from __future__ import annotations
 
 import time
 import zlib
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 from ortools.sat.python import cp_model
 
-from .model import Problem, norm, parse_slot, slot_minutes, who_label
+from .model import MAX_DURATION, Problem, norm, parse_slot, slot_minutes, who_label
 
 
 @dataclass
@@ -96,6 +97,12 @@ def room_problems(problem, exam, slot, room_id):
     busy = problem.professor_busy.get((exam.professor_key, exam.day, slot))
     if busy:
         reasons.append(f'{exam.professor} in {slot}: {busy}')
+    seen_group_reasons = set()
+    for unit in exam.groups:
+        g_busy = problem.group_busy.get((unit, exam.day, slot))
+        if g_busy and g_busy not in seen_group_reasons:
+            seen_group_reasons.add(g_busy)
+            reasons.append(f'{who_label({unit})} in {slot}: {g_busy}')
     return reasons
 
 
@@ -115,17 +122,17 @@ def candidates(problem, exam):
             if (slot is None or s == slot) and (room_id is None or r == room_id)]
 
 
-def _clash(a, b, a_room, b_room):
+def _clash(a, b, a_room, b_room, limit=MAX_DURATION):
     if a_room is not None and a_room == b_room:
         if a.professor_key != b.professor_key:
             return 'the same room'
-        if a.duration + b.duration > 180:
+        if a.duration + b.duration > limit:
             return 'the same room'
     common = set(a.groups) & set(b.groups)
     if common:
         return who_label(common)
     if a.professor_key == b.professor_key and a.subject_key != b.subject_key:
-        if a_room is None or b_room is None or a_room != b_room or a.duration + b.duration > 180:
+        if a_room is None or b_room is None or a_room != b_room or a.duration + b.duration > limit:
             return f'professor {a.professor}'
     return None
 
@@ -167,10 +174,11 @@ def validate_pins(problem):
                             add(exam.id, 'pin', reason)
     fixed = {e.id: problem.locked.get(e.id) or problem.pins.get(e.id) for e in problem.exams}
     with_slot = [e for e in problem.exams if fixed[e.id] and fixed[e.id][0] and e.id not in invalid]
-    for (day, slot, room_id), group in sorted(
-            ((k, [e for e in with_slot if e.day == k[0] and fixed[e.id][0] == k[1] and fixed[e.id][1] == k[2]])
-             for k in {(e.day, fixed[e.id][0], fixed[e.id][1]) for e in with_slot if fixed[e.id][1] is not None}),
-            key=lambda item: item[0]):
+    by_room = defaultdict(list)
+    for e in with_slot:
+        if fixed[e.id][1] is not None:
+            by_room[(e.day, fixed[e.id][0], fixed[e.id][1])].append(e)
+    for (_day, slot, _room_id), group in sorted(by_room.items(), key=lambda item: item[0]):
         if len(group) > 1 and len({e.professor_key for e in group}) == 1:
             total = sum(e.duration for e in group)
             limit = slot_minutes(slot)
@@ -182,7 +190,7 @@ def validate_pins(problem):
         for b in with_slot[i + 1:]:
             if a.day != b.day or fixed[a.id][0] != fixed[b.id][0]:
                 continue
-            what = _clash(a, b, fixed[a.id][1], fixed[b.id][1])
+            what = _clash(a, b, fixed[a.id][1], fixed[b.id][1], slot_minutes(fixed[a.id][0]))
             if what:
                 add(a.id, 'confirmed' if a.id in problem.locked else 'pin',
                     f'Clashes with fixed exam "{b.subject}" ({what}).')
@@ -242,11 +250,13 @@ def _consecutive_parts(model, problem, exams, x):
     for (exam_id, slot, _), literal in x.items():
         at.setdefault((exam_id, slot), []).append(literal)
     result = []
+    pair_count = 0
     for i, first in enumerate(exams):
         for second in exams[i + 1:]:
             if (first.subject_key, first.professor_key) != (second.subject_key, second.professor_key) \
                     or set(first.groups) & set(second.groups):
                 continue
+            before = len(result)
             if norm(first.series) and norm(second.series) and norm(first.series) != norm(second.series):
                 for slot in problem.slots:
                     lits_a, lits_b = at.get((first.id, slot)), at.get((second.id, slot))
@@ -255,6 +265,8 @@ def _consecutive_parts(model, problem, exams, x):
                         model.AddBoolOr(lits_a).OnlyEnforceIf(both)
                         model.AddBoolOr(lits_b).OnlyEnforceIf(both)
                         result.append(both)
+                if len(result) > before:
+                    pair_count += 1
                 continue
             for a, b in follows:
                 for room_id in rooms:
@@ -266,7 +278,9 @@ def _consecutive_parts(model, problem, exams, x):
                         model.AddImplication(both, lit_a)
                         model.AddImplication(both, lit_b)
                         result.append(both)
-    return result
+            if len(result) > before:
+                pair_count += 1
+    return result, pair_count
 
 
 def _solve_day(problem, exams, time_limit, workers):
@@ -351,30 +365,25 @@ def _solve_day(problem, exams, time_limit, workers):
                 if s1 != s2 and r1 != r2:
                     model.AddBoolOr([ind1.Not(), ind2.Not()])
 
-    together = _consecutive_parts(model, problem, exams, x)
+    together, pair_count = _consecutive_parts(model, problem, exams, x)
 
-    # Lexicographic weights (strict order):
-    # 1. count, 2. fav, 3. keep, 4. together, 5. -hour, 6. -room_blocks, 7. -shared, 8. -waste
-    # (a favourite ticked after a run must win over staying where it was)
-    max_hour = len(exams) * (len(problem.slots) + 1)
-    w_share = max_waste + 1
-    w_block = max_share * w_share + w_share
-    w_hour = len(room_blocks) * w_block + w_block
-    w_tog = max_hour * w_hour + w_hour
-    w_keep = len(together) * w_tog + w_tog
-    w_fav = len(keep) * w_keep + w_keep
-    w_count = len(fav) * w_fav + w_fav
+    # 2-stage lexicographic solve (avoids 64-bit integer overflow on large days):
+    # Stage 1: maximize 1. count, 2. fav, 3. keep, 4. together
+    max_tog = pair_count
+    max_keep = len(exams)
+    max_fav = len(exams)
+    w_tog = 1
+    w_keep = max_tog + 1
+    w_fav = (max_keep + 1) * w_keep
+    w_count = (max_fav + 1) * w_fav
     model.Maximize(
         w_count * sum(count)
-        + w_keep * sum(keep)
         + w_fav * sum(fav)
+        + w_keep * sum(keep)
         + w_tog * sum(together)
-        - w_hour * sum(cost * literal for cost, literal in early)
-        - w_block * sum(room_blocks)
-        - w_share * sum(others * literal for others, literal in share)
-        - sum(extra * literal for extra, literal in waste)
     )
 
+    started = time.monotonic()
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
     solver.parameters.num_workers = workers
@@ -384,9 +393,43 @@ def _solve_day(problem, exams, time_limit, workers):
         return None
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise RuntimeError('No plan found within the time limit.')
-    chosen = {exam_id: (slot, room_id) for (exam_id, slot, room_id), literal in x.items()
-              if solver.Value(literal)}
-    return chosen, status == cp_model.OPTIMAL
+    stage1_opt = (status == cp_model.OPTIMAL)
+    stage1_chosen = {exam_id: (slot, room_id) for (exam_id, slot, room_id), literal in x.items()
+                     if solver.Value(literal)}
+
+    # Stage 2: lock Stage 1 totals, hint Stage 1 assignment, and minimize
+    # 5. hour, 6. room_blocks, 7. shared, 8. waste
+    v_count = sum(solver.Value(l) for l in count)
+    v_fav = sum(solver.Value(l) for l in fav)
+    v_keep = sum(solver.Value(l) for l in keep)
+    v_tog = sum(solver.Value(l) for l in together)
+    model.Add(sum(count) >= v_count)
+    model.Add(sum(fav) >= v_fav)
+    model.Add(sum(keep) >= v_keep)
+    model.Add(sum(together) >= v_tog)
+    for lit in x.values():
+        model.AddHint(lit, solver.Value(lit))
+
+    w_share = max_waste + 1
+    w_block = (max_share + 1) * w_share
+    w_hour = (len(exams) + 1) * w_block
+    model.Minimize(
+        w_hour * sum(cost * literal for cost, literal in early)
+        + w_block * sum(room_blocks)
+        + w_share * sum(others * literal for others, literal in share)
+        + sum(extra * literal for extra, literal in waste)
+    )
+    elapsed = time.monotonic() - started
+    solver2 = cp_model.CpSolver()
+    solver2.parameters.max_time_in_seconds = max(0.5, time_limit - elapsed)
+    solver2.parameters.num_workers = workers
+    solver2.parameters.random_seed = 7
+    status2 = solver2.Solve(model)
+    if status2 in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        chosen = {exam_id: (slot, room_id) for (exam_id, slot, room_id), literal in x.items()
+                  if solver2.Value(literal)}
+        return chosen, stage1_opt and (status2 == cp_model.OPTIMAL)
+    return stage1_chosen, False
 
 
 def solve(problem, time_limit=5.0, workers=8):
@@ -406,9 +449,9 @@ def solve(problem, time_limit=5.0, workers=8):
             for candidate in fixed_exams:
                 # Chinneck deletion filter: if removing this exam's pin/lock makes the day feasible, it's in the IIS
                 sub = Problem(
-                    exams=[e for e in exams if e.id != candidate.id or e.id in culprits],
+                    exams=exams,
                     rooms=problem.rooms, slots=problem.slots, blocked=problem.blocked,
-                    professor_busy=problem.professor_busy,
+                    professor_busy=problem.professor_busy, group_busy=problem.group_busy,
                     pins={k: v for k, v in problem.pins.items() if k in culprits and k != candidate.id},
                     locked={k: v for k, v in problem.locked.items() if k in culprits and k != candidate.id},
                     shared=problem.shared,

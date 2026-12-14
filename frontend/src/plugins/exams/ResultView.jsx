@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ask } from './ConfirmDialog'
 import SessionBar from './SessionBar'
 import { href } from './examApi'
@@ -87,6 +87,15 @@ const ExamCard = React.memo(function ExamCard({ exam, room, roomName, actions, b
               type="button"
               className="ep-link"
               disabled={busy}
+              title="Reserve this room for your faculty"
+              onClick={() => actions.confirm([exam.id], exam.subject)}
+            >
+              Confirm
+            </button>
+            <button
+              type="button"
+              className="ep-link"
+              disabled={busy}
               title="Keep this exam in this interval and room on the next runs"
               onClick={() => actions.pin(exam, placeOf(exam).slot, room.id)}
             >
@@ -119,6 +128,7 @@ function RoomHeads({ rooms }) {
 function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
   const head = useRef(null)
   const placed = exams.filter(placeOf)
+  const dayDrafts = exams.filter((e) => e.assignment && !e.confirmed)
   const used = rooms.filter((r) => placed.some((e) => placeOf(e).room_id === r.id))
   if (!used.length)
     return (
@@ -142,6 +152,19 @@ function DayGrid({ date, exams, rooms, slots, roomName, actions, busy }) {
         {formatDay(date)}
         <span>
           {placed.length} of {exams.length} exams placed
+          {dayDrafts.length > 0 && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="ep-link ep-no-print"
+                disabled={busy}
+                onClick={() => actions.confirm(dayDrafts.map((e) => e.id), formatDay(date))}
+              >
+                Confirm day ({dayDrafts.length})
+              </button>
+            </>
+          )}
         </span>
       </h4>
       {/* The rooms stay in view while the day scrolls past: a copy of the
@@ -220,6 +243,12 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
   const headerHeight = usePageHeaderHeight()
   const [conflicts, setConflicts] = useState([])
 
+  useEffect(() => {
+    setMessage(null)
+    setInvalid([])
+    setConflicts([])
+  }, [sessionId])
+
   if (!sessionId) {
     return (
       <div className="ep-empty">
@@ -236,13 +265,19 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
   if (!detail) return <div className="ep-empty"><p>Loading…</p></div>
 
   const { session, exams, rooms, slots, last_run: run } = detail
+  const roomById = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms])
   const roomName = (id) => {
-    const room = rooms.find((r) => r.id === id)
+    const room = roomById.get(id)
     return room ? room.label || room.name : 'a room no longer in the list'
   }
   const planned = exams.filter((e) => e.assignment && !e.confirmed).length
   const confirmedCount = exams.filter((e) => e.confirmed).length
   const placedCount = exams.filter(placeOf).length
+  const withFavorites = exams.filter((e) => (e.favorites || []).length > 0).length
+  const inFavorites = exams.filter((e) => {
+    const p = placeOf(e)
+    return p && (e.favorites || []).includes(p.room_id)
+  }).length
   const examById = new Map(exams.map((e) => [e.id, e]))
   const unscheduled = (run?.status === 'ok' ? run.unscheduled : []).filter((u) => {
     const ex = examById.get(u.exam_id)
@@ -268,6 +303,7 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
         if (said) setMessage(said)
       } else setMessage({ error: true, text: res.data?.error || 'The exam could not be fixed.' })
     },
+    confirm: (examIds, label) => confirmPlan(examIds, label),
     retract: async (examIds, subject) => {
       const ok = await ask(
         examIds
@@ -317,19 +353,22 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
     }
   }
 
-  async function confirmPlan() {
+  async function confirmPlan(examIds = null, label = null) {
+    const count = examIds ? examIds.length : planned
     const ok = await ask({
-      title: `Reserve ${plural(planned, 'room')} for ${session.faculty_code}?`,
+      title: label
+        ? `Reserve ${plural(count, 'room')} for ${label}?`
+        : `Reserve ${plural(count, 'room')} for ${session.faculty_code}?`,
       body: [
         'No other faculty can take them until you retract them.',
-        ...(notPlanned
+        ...(!examIds && notPlanned
           ? [`${plural(notPlanned, 'exam')} added since the last run will not be included: run the planner again first to place them.`]
           : [])
       ],
       confirm: 'Reserve the rooms'
     })
     if (!ok) return
-    const res = await act('/confirm', {}, 'confirm')
+    const res = await act('/confirm', examIds ? { exam_ids: examIds } : {}, 'confirm')
     if (res.ok) {
       setConflicts(res.data.conflicts)
       setMessage({
@@ -360,7 +399,7 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
         type="button"
         className={'btn' + (steps.next === 'confirm' ? ' primary' : '')}
         disabled={!!busy || !planned}
-        onClick={confirmPlan}
+        onClick={() => confirmPlan()}
         title="Reserve the planned rooms for your faculty"
       >
         {busy === 'confirm' ? 'Confirming…' : `Confirm${planned ? ` (${planned})` : ''}`}
@@ -417,7 +456,7 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
           <div>
             <dt>In a favourite room</dt>
             <dd>
-              {run.stats.favorites}/{run.stats.with_favorites}
+              {inFavorites}/{withFavorites}
             </dd>
           </div>
           <div className="ep-stats-note">
@@ -425,6 +464,19 @@ export default function ResultView({ call, config, detail, setDetail, sessionId,
             <dd title={run.ran_at}>{agoText(run.ran_at)}</dd>
           </div>
         </dl>
+      )}
+
+      {detail.broken_bookings?.length > 0 && (
+        <div className="ep-issues error" role="alert">
+          <strong>Some confirmed rooms are no longer valid:</strong>
+          <ul>
+            {detail.broken_bookings.map((b) => (
+              <li key={b.exam_id}>
+                <span className="ep-where">{b.subject}:</span> {b.reason}. Retract and run again to move it.
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {message && (

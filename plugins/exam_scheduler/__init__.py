@@ -14,18 +14,15 @@ token from GET /session. The host provides, via
 """
 from __future__ import annotations
 
-import csv
-import io
 import json
-import re
-import unicodedata
 from contextlib import contextmanager
-
-from flask import Blueprint, Response, current_app, jsonify, request
-
 from datetime import date
-from . import availability, planner, store
-from .importer import TEMPLATE, manual_exam, parse_files, parse_period
+
+from flask import Blueprint, current_app, jsonify, request
+
+from . import availability, export as csv_export, planner, store
+from .export import CSV_DELIMITER, STATUS_TEXT, _cell, groups_text, short_room_name  # noqa: F401
+from .importer import find_professor_warnings, manual_exam, parse_files, parse_period
 from .model import norm, sub_slots_for
 
 blueprint = Blueprint('exam_scheduler', __name__)
@@ -74,16 +71,26 @@ def can_name_sessions():
     return bool(check and check())
 
 
+can_manage_sessions = can_name_sessions
+can_manage_rooms = can_name_sessions
+can_manage_faculties = can_name_sessions
+
+
 NAMING_FORBIDDEN = 'Only the platform administrator can name or rename a session.'
+SESSIONS_FORBIDDEN = 'Only the platform administrator can create, edit or delete sessions.'
+ROOMS_FORBIDDEN = 'Only the platform administrator can edit room capacity or block rooms.'
+FACULTIES_FORBIDDEN = 'Only the platform administrator can manage faculties and linked emails.'
+
+
+def current_user_email():
+    fn = _services().get('current_user_email')
+    return (fn() or '').strip().lower() or None if callable(fn) else None
 
 
 def current_faculty(conn):
-    """The faculty the secretary works for. The only place that decides it.
-
-    TODO(outlook-login): today the UI's selector sends it (X-Faculty); with
-    Microsoft 365 login it will come from the signed-in account
-    (exam_secretaries table); see "How it works" in README.md.
-    """
+    """The faculty the secretary works for. The only place that decides it."""
+    if not can_manage_faculties() and callable(_services().get('current_user_email')):
+        return store.secretary_faculty(conn, current_user_email())
     code = (request.headers.get('X-Faculty') or request.args.get('faculty') or '').strip()
     return code if code and store.faculty_exists(conn, code) else None
 
@@ -111,6 +118,21 @@ def _session_or_error(conn, session_id):
     return session, None
 
 
+def _require_faculty(conn):
+    faculty = current_faculty(conn)
+    if not faculty:
+        return None, _error('Choose your faculty first.', 400)
+    return faculty, None
+
+
+def _load_availability(date_from, date_to):
+    services = _services()
+    provider, inventory = services.get('room_availability'), services.get('room_inventory')
+    if provider is None or inventory is None:
+        raise RuntimeError('No timetable is connected.')
+    return provider(date_from, date_to), inventory()
+
+
 def _sync_rooms(conn):
     inventory = _services().get('room_inventory')
     return store.sync_rooms(conn, inventory() if inventory else [])
@@ -128,12 +150,22 @@ def config():
     with _db() as conn:
         if not conn.execute('SELECT 1 FROM exam_rooms LIMIT 1').fetchone():
             _sync_rooms(conn)
+        email = current_user_email()
+        locked = (None if can_manage_faculties()
+                  else (store.secretary_faculty(conn, email) if callable(_services().get('current_user_email')) else None))
+        is_demo = bool(_services().get('demo'))
         return jsonify(faculties=store.faculties(conn), slots=store.get_slots(conn),
-                       demo=bool(_services().get('demo')), can_name_sessions=can_name_sessions())
+                       demo=is_demo, can_name_sessions=can_name_sessions(),
+                       can_manage_sessions=can_manage_sessions(), can_manage_rooms=can_manage_rooms(),
+                       can_manage_faculties=can_manage_faculties(),
+                       user_email=email, locked_faculty=locked,
+                       secretaries=store.secretaries(conn) if (can_manage_faculties() or is_demo) else [])
 
 
 @blueprint.post('/faculties')
 def add_faculty():
+    if not can_manage_faculties():
+        return _error(FACULTIES_FORBIDDEN, 403)
     body = _body()
     code, name = str(body.get('code') or '').strip().upper(), str(body.get('name') or '').strip()
     if not code.isalnum() or len(code) > 12 or not name:
@@ -147,6 +179,8 @@ def add_faculty():
 
 @blueprint.post('/faculties/<code>/delete')
 def delete_faculty(code):
+    if not can_manage_faculties():
+        return _error(FACULTIES_FORBIDDEN, 403)
     with _db() as conn:
         try:
             store.delete_faculty(conn, code)
@@ -154,7 +188,34 @@ def delete_faculty(code):
             return _error('Faculty not found.', 404)
         except ValueError as exc:
             return _error(str(exc), 409)
-        return jsonify(faculties=store.faculties(conn))
+        return jsonify(faculties=store.faculties(conn), secretaries=store.secretaries(conn))
+
+
+@blueprint.post('/faculties/<code>/secretaries')
+def add_secretary(code):
+    if not can_manage_faculties():
+        return _error(FACULTIES_FORBIDDEN, 403)
+    email = str(_body().get('email') or '').strip().lower()
+    if '@' not in email or '.' not in email.split('@', 1)[1]:
+        return _error('Give a valid Outlook email address.')
+    with _db() as conn:
+        try:
+            store.add_secretary(conn, email, code)
+        except KeyError:
+            return _error('Faculty not found.', 404)
+        return jsonify(secretaries=store.secretaries(conn))
+
+
+@blueprint.post('/faculties/<code>/secretaries/delete')
+def delete_secretary(code):
+    if not can_manage_faculties():
+        return _error(FACULTIES_FORBIDDEN, 403)
+    email = str(_body().get('email') or '').strip().lower()
+    if not email:
+        return _error('Give the email to remove.')
+    with _db() as conn:
+        store.delete_secretary(conn, email)
+        return jsonify(secretaries=store.secretaries(conn))
 
 
 def _rooms_payload(conn, **extra):
@@ -176,6 +237,8 @@ def sync_rooms():
 
 @blueprint.post('/rooms/<int:room_id>')
 def update_room(room_id):
+    if not can_manage_rooms():
+        return _error(ROOMS_FORBIDDEN, 403)
     body = _body()
     capacity = ...
     if 'capacity' in body:
@@ -193,8 +256,22 @@ def update_room(room_id):
             if (not isinstance(codes, list) or len(codes) > MAX_IDS
                     or not all(isinstance(c, str) and store.faculty_exists(conn, c) for c in codes)):
                 return _error('Unknown faculty.')
+            existing_rooms = store.rooms(conn, ids=[room_id])
+            if not existing_rooms:
+                return _error('Room not found.', 404)
+            current_faculties = set(existing_rooms[0]['faculties'])
+            removed_faculties = sorted(current_faculties - set(codes))
+            for fac in removed_faculties:
+                booked = existing_rooms[0]['booked'].get(fac, 0)
+                if booked:
+                    exams = f'{booked} confirmed exam' + ('s' if booked != 1 else '')
+                    return _error(f'{fac} has {exams} in this room. Retract them first.', 409, booked=booked)
+            for fac in removed_faculties:
+                store.set_room_faculty(conn, room_id, fac, False)
+            for fac in sorted(set(codes) - current_faculties):
+                store.set_room_faculty(conn, room_id, fac, True)
         try:
-            store.update_room(conn, room_id, capacity, codes, blocked)
+            store.update_room(conn, room_id, capacity, None, blocked)
         except KeyError:
             return _error('Room not found.', 404)
         room = next(r for r in store.rooms(conn) if r['id'] == room_id)
@@ -214,9 +291,9 @@ def room_faculty(room_id):
     if not isinstance(on, bool):
         return _error('"on" must be true or false.')
     with _db() as conn:
-        faculty = current_faculty(conn)
-        if not faculty:
-            return _error('Choose your faculty first.', 400)
+        faculty, error = _require_faculty(conn)
+        if error:
+            return error
         if not store.room_exists(conn, room_id):
             return _error('Room not found.', 404)
         if not on:
@@ -242,9 +319,9 @@ def rooms_faculty_batch():
     if on is not True or not _id_list(room_ids):
         return _error('Provide "room_ids" (list of ids) and "on": true.')
     with _db() as conn:
-        faculty = current_faculty(conn)
-        if not faculty:
-            return _error('Choose your faculty first.', 400)
+        faculty, error = _require_faculty(conn)
+        if error:
+            return error
         valid_ids = {r['id'] for r in store.rooms(conn, ids=room_ids)}
         if len(valid_ids) != len(set(room_ids)):
             return _error('Unknown room.', 404)
@@ -295,6 +372,8 @@ def list_periods():
 
 @blueprint.post('/periods')
 def create_period():
+    if not can_manage_sessions():
+        return _error(SESSIONS_FORBIDDEN, 403)
     body = _body()
     start, end, error = _period_dates(body)
     name, name_error = _name_or_error(body)
@@ -307,6 +386,29 @@ def create_period():
             return _error(f'"{existing["name"] or "A session"}" already has these days: open it instead.',
                           409, period_id=same)
         period_id = store.create_period(conn, start.isoformat(), end.isoformat(), name)
+        return jsonify(period=store.get_period(conn, period_id),
+                       periods=store.periods(conn, current_faculty(conn)))
+
+
+@blueprint.post('/periods/<int:period_id>/dates')
+def update_period_dates(period_id):
+    if not can_manage_sessions():
+        return _error(SESSIONS_FORBIDDEN, 403)
+    start, end, error = _period_dates(_body())
+    if error:
+        return error
+    with _db() as conn:
+        _, error = _period_or_error(conn, period_id)
+        if error:
+            return error
+        same = store.period_with_dates(conn, start.isoformat(), end.isoformat())
+        if same and same != period_id:
+            existing = store.get_period(conn, same)
+            return _error(f'"{existing["name"] or "Another session"}" already has these days.', 409, period_id=same)
+        try:
+            store.update_period_dates(conn, period_id, start.isoformat(), end.isoformat())
+        except ValueError as exc:
+            return _error(str(exc), 409)
         return jsonify(period=store.get_period(conn, period_id),
                        periods=store.periods(conn, current_faculty(conn)))
 
@@ -328,6 +430,8 @@ def rename_period(period_id):
 @blueprint.post('/periods/<int:period_id>/delete')
 def delete_period(period_id):
     """Only a session no faculty has exams in: it is the others' too."""
+    if not can_manage_sessions():
+        return _error(SESSIONS_FORBIDDEN, 403)
     with _db() as conn:
         _, error = _period_or_error(conn, period_id)
         if error:
@@ -344,9 +448,9 @@ def delete_period(period_id):
 def open_period(period_id):
     """The current faculty's part of the shared session, made on first use."""
     with _db() as conn:
-        faculty = current_faculty(conn)
-        if not faculty:
-            return _error('Choose your faculty first.', 400)
+        faculty, error = _require_faculty(conn)
+        if error:
+            return error
         _, error = _period_or_error(conn, period_id)
         if error:
             return error
@@ -359,9 +463,9 @@ def open_period(period_id):
 @blueprint.get('/sessions')
 def list_sessions():
     with _db() as conn:
-        faculty = current_faculty(conn)
-        if not faculty:
-            return _error('Choose your faculty first.', 400)
+        faculty, error = _require_faculty(conn)
+        if error:
+            return error
         return jsonify(sessions=store.sessions(conn, faculty))
 
 
@@ -374,9 +478,11 @@ def create_session():
     if error or name_error:
         return error or name_error
     with _db() as conn:
-        faculty = current_faculty(conn)
-        if not faculty:
-            return _error('Choose your faculty first.', 400)
+        faculty, error = _require_faculty(conn)
+        if error:
+            return error
+        if not store.period_with_dates(conn, start.isoformat(), end.isoformat()) and not can_manage_sessions():
+            return _error(SESSIONS_FORBIDDEN, 403)
         session_id = store.create_session(conn, faculty, start.isoformat(), end.isoformat(), name)
         return jsonify(session=_session_info(store.get_session(conn, session_id)))
 
@@ -404,11 +510,6 @@ def delete_session(session_id):
         store.delete_session(conn, session_id)
         return jsonify(sessions=store.sessions(conn, session['faculty_code']),
                        periods=store.periods(conn, session['faculty_code']))
-
-
-def short_room_name(room):
-    """'UTCN - Baritiu - Sala 40' -> 'Sala 40' (the building has its own column)."""
-    return (room.get('name') or '').rsplit(' - ', 1)[-1].strip()
 
 
 def _taken(conn, session, exam_ids):
@@ -473,10 +574,26 @@ def _detail(conn, session):
     used = {place['room_id'] for e in exams for place in (e['pin'], e['assignment'], e['confirmed'])
             if place and place['room_id']} | {i for e in exams for i in e['favorites']}
     rooms += [{**r, 'in_list': False} for r in store.rooms(conn, ids=used - listed)]
+    profs = [p for p, _fac in store.period_professors(conn, session['period_id'])]
+    timetable_busy = []
+    days = sorted({date.fromisoformat(e['date']) for e in exams})
+    if days:
+        try:
+            payload, rooms_inventory = _load_availability(days[0], days[-1])
+            tt_blocked = availability.blocked_slots(
+                rooms, rooms_inventory, payload, days, store.get_slots(conn))
+            for (rid, d, sl), (kind, detail_msg, _src) in sorted(tt_blocked.items(), key=lambda x: (x[0][1], x[0][2], x[0][0])):
+                timetable_busy.append({'date': d.isoformat(), 'slot': sl, 'room_id': rid,
+                                       'kind': kind, 'detail': detail_msg})
+        except Exception:
+            pass
     return {
         'session': _session_info(session),
         'exams': exams, 'rooms': rooms,
         'taken': _taken(conn, session, {e['id'] for e in exams}),
+        'timetable_busy': timetable_busy,
+        'professors': profs,
+        'broken_bookings': store.broken_bookings(conn, session['id']),
         'slots': store.get_slots(conn), 'last_run': last_run,
     }
 
@@ -512,8 +629,34 @@ def import_files(session_id):
         if protected and not body.get('confirm_removals'):
             return jsonify(needs_confirmation=True, removed=protected, plan=plan), 409
         result = store.apply_import(conn, session_id, rows_by_file)
+        other_profs = [(p, f) for p, f in store.period_professors(conn, session['period_id'])
+                       if f != session['faculty_code']]
+        all_rows = [r for rows in rows_by_file.values() for r in rows]
+        warnings = find_professor_warnings(all_rows, other_profs)
         return jsonify(added=result['added'], updated=result['updated'],
-                       removed=len(result['removed']), detail=_detail(conn, store.get_session(conn, session_id)))
+                       removed=len(result['removed']), warnings=warnings,
+                       detail=_detail(conn, store.get_session(conn, session_id)))
+
+
+@blueprint.post('/sessions/<int:session_id>/files/delete')
+def delete_file(session_id):
+    """Remove all exams imported from a given file in this session."""
+    body = _body()
+    filename = str(body.get('filename') or '').strip()
+    if not filename:
+        return _error('Give the file name.')
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        items = store.file_exams(conn, session_id, filename)
+        if not items:
+            return _error('No exams from that file in this session.', 404)
+        protected = [i for i in items if i['pinned'] or i['confirmed']]
+        if protected and not body.get('force'):
+            return jsonify(needs_confirmation=True, protected=protected), 409
+        removed = store.delete_file(conn, session_id, filename)
+        return jsonify(removed=removed, detail=_detail(conn, store.get_session(conn, session_id)))
 
 
 @blueprint.post('/sessions/<int:session_id>/exams')
@@ -530,6 +673,32 @@ def add_exam(session_id):
             return _error(' '.join(errors))
         exam_id = store.add_exam(conn, session_id, row)
         return jsonify(exam_id=exam_id, detail=_detail(conn, session))
+
+
+@blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>')
+def edit_exam(session_id, exam_id):
+    """Edit one exam inline, keeping its placement/booking when still valid."""
+    body = _body()
+    with _db() as conn:
+        session, error = _session_or_error(conn, session_id)
+        if error:
+            return error
+        existing = store.exams(conn, session_id)
+        if not any(e['id'] == exam_id for e in existing):
+            return _error('This exam is not in the session.', 404)
+        row, errors = manual_exam(body, parse_period(session['date_from']), parse_period(session['date_to']),
+                                  existing, exclude_id=exam_id)
+        if errors:
+            return _error(' '.join(errors))
+        res = store.update_exam(conn, session_id, exam_id, row, force=bool(body.get('force')))
+        if res['needs_confirmation']:
+            return jsonify(needs_confirmation=True, reason=res['reason']), 409
+        placed = None
+        if res['draft_dropped'] and exam_id in store.pins(conn, session_id):
+            placed = _place_now(conn, session, exam_id)
+        return jsonify(exam_id=exam_id, placed=placed,
+                       booking_released=res['booking_released'],
+                       detail=_detail(conn, store.get_session(conn, session_id)))
 
 
 @blueprint.post('/sessions/<int:session_id>/exams/<int:exam_id>/delete')
@@ -574,15 +743,10 @@ def pin_exam(session_id, exam_id):
 
 def _place_now(conn, session, exam_id):
     """Move the exam's draft to its fixed place when that is free (no run)."""
-    services = _services()
-    provider, inventory = services.get('room_availability'), services.get('room_inventory')
     try:
-        if provider is None or inventory is None:
-            raise RuntimeError('No timetable is connected.')
         row = conn.execute('SELECT date FROM exam_exams WHERE id = ?', (exam_id,)).fetchone()
         day = parse_period(row['date'])            # only the exam's day is checked
-        payload = provider(day, day)
-        rooms_inventory = inventory()
+        payload, rooms_inventory = _load_availability(day, day)
     except Exception as exc:
         current_app.logger.warning('Exam planner: availability unknown on pin: %s', exc)
         return {'moved': False, 'conflicts': [], 'unverified': True}
@@ -615,13 +779,9 @@ def run(session_id):
         session, error = _session_or_error(conn, session_id)
         if error:
             return error
-        services = _services()
-        provider, inventory = services.get('room_availability'), services.get('room_inventory')
         try:
-            if provider is None or inventory is None:
-                raise RuntimeError('No timetable is connected.')
-            payload = provider(parse_period(session['date_from']), parse_period(session['date_to']))
-            rooms_inventory = inventory()
+            payload, rooms_inventory = _load_availability(
+                parse_period(session['date_from']), parse_period(session['date_to']))
         except Exception as exc:
             current_app.logger.warning('Exam planner: availability unknown: %s', exc)
             return _error('Room occupancy cannot be verified right now (a timetable import may be '
@@ -638,17 +798,16 @@ def run(session_id):
 
 @blueprint.post('/sessions/<int:session_id>/confirm')
 def confirm(session_id):
+    exam_ids = _body().get('exam_ids')
+    if exam_ids is not None and not _id_list(exam_ids):
+        return _error(f'exam_ids must be a list of at most {MAX_IDS} exam ids.')
     with _db() as conn:
         session, error = _session_or_error(conn, session_id)
         if error:
             return error
-        services = _services()
-        provider, inventory = services.get('room_availability'), services.get('room_inventory')
         try:
-            if provider is None or inventory is None:
-                raise RuntimeError('No timetable is connected.')
-            payload = provider(parse_period(session['date_from']), parse_period(session['date_to']))
-            rooms_inventory = inventory()
+            payload, rooms_inventory = _load_availability(
+                parse_period(session['date_from']), parse_period(session['date_to']))
         except Exception as exc:
             current_app.logger.warning('Exam planner: availability unknown on confirm: %s', exc)
             return _error('Room occupancy cannot be verified right now (a timetable import may be '
@@ -656,7 +815,7 @@ def confirm(session_id):
         days = sorted({date.fromisoformat(e['date']) for e in store.exams(conn, session_id)})
         tt_blocked = availability.blocked_slots(
             store.rooms(conn, session['faculty_code']), rooms_inventory, payload, days, store.get_slots(conn))
-        result = store.confirm(conn, session, blocked=tt_blocked)
+        result = store.confirm(conn, session, blocked=tt_blocked, exam_ids=exam_ids)
         conn.commit()
         return jsonify(**result, detail=_detail(conn, session))
 
@@ -674,49 +833,6 @@ def retract(session_id):
         return jsonify(retracted=count, detail=_detail(conn, session))
 
 
-# ── CSV files: what Excel in a Romanian setup opens as it should ─────────
-#
-# ';' between columns (the list separator of a Romanian Windows, where ','
-# is the decimal comma: a ','-separated file opens in one column), a UTF-8
-# BOM so diacritics stay intact, groups as "30221, 30222" (never read as a
-# number), and a quote before any text Excel would run as a formula.
-
-CSV_DELIMITER = ';'
-_FORMULA_START = ('=', '+', '-', '@', '\t', '\r')
-
-
-def _cell(value):
-    if value is None:
-        return ''
-    # Leading spaces do not stop every spreadsheet from running a formula.
-    if isinstance(value, str) and (value.startswith(_FORMULA_START)
-                                   or value.lstrip().startswith(_FORMULA_START)):
-        return "'" + value
-    return value
-
-
-def groups_text(groups):
-    return ', '.join(groups) if groups else 'toata seria'
-
-
-def _csv_response(header, rows, filename):
-    out = io.StringIO()
-    writer = csv.writer(out, delimiter=CSV_DELIMITER, lineterminator='\r\n')
-    writer.writerow(header)
-    writer.writerows([_cell(v) for v in row] for row in rows)
-    return Response('\ufeff' + out.getvalue(), mimetype='text/csv',
-                    headers={'Content-Disposition': f'attachment; filename="{filename}"'})
-
-
-def _status(exam, unscheduled):
-    """The exam's status in a session, as on the screen."""
-    if exam['confirmed']:
-        return 'confirmed'
-    if exam['assignment']:
-        return 'planned'
-    return 'unscheduled' if exam['id'] in unscheduled else 'not_planned'
-
-
 @blueprint.get('/sessions/<int:session_id>/export.csv')
 def export(session_id):
     with _db() as conn:
@@ -724,34 +840,10 @@ def export(session_id):
         if error:
             return error
         detail = _detail(conn, session)
-    rooms = {r['id']: r for r in detail['rooms']}
-    last_run = detail['last_run'] or {}
-    reasons = ({u['exam_id']: u['reason'] for u in last_run.get('unscheduled', [])}
-               if last_run.get('status') == 'ok' else {})
-
-    def place_of(exam):
-        return exam['confirmed'] or exam['assignment']
-
-    rows = []
-    for exam in sorted(detail['exams'], key=lambda e: (e['date'],
-                                                      (place_of(e) or {}).get('sub_slot') or (place_of(e) or {}).get('slot') or '~',
-                                                      norm(e['subject']))):
-        place = place_of(exam)
-        room = rooms.get(place['room_id'], {}) if place else {}
-        status = _status(exam, reasons)
-        rows.append([exam['date'], (place.get('sub_slot') or place['slot']) if place else '', short_room_name(room) if room else '',
-                     room.get('building') or '', exam['subject'], exam['professor'], exam.get('series') or '',
-                     exam.get('section') or '', groups_text(exam['groups']), exam['students'], exam['spacing'], STATUS_TEXT[status],
-                     reasons.get(exam['id'], '') if status == 'unscheduled' else ''])
-    return _csv_response(['data', 'interval', 'sala', 'cladire', 'disciplina', 'profesor', 'serie', 'sectie', 'grupe',
-                          'studenti', 'spatiere', 'status', 'motiv'], rows,
-                         f'exams-{session["faculty_code"]}-{session["date_from"]}.csv')
+    return csv_export.session_export_csv(session, detail)
 
 
 # ── All exams of every faculty, by faculty and series (read only) ────────
-
-STATUS_TEXT = {'confirmed': 'confirmed', 'planned': 'draft (not reserved)',
-               'unscheduled': 'not scheduled', 'not_planned': 'not planned yet'}
 
 
 def _overview_args():
@@ -785,88 +877,18 @@ def overview():
                        slots=store.get_slots(conn))
 
 
-def _name_part(text):
-    """``text`` made safe for a file name: plain ASCII letters (no accents),
-    none of the characters Windows refuses, single spaces."""
-    text = unicodedata.normalize('NFKD', str(text or ''))
-    text = ''.join(c for c in text if not unicodedata.combining(c)).encode('ascii', 'ignore').decode()
-    return ' '.join(re.sub(r'[\\/:*?"<>|]+', ' ', text).split())
-
-
-STATUS_FILE_NAME = {'confirmed': 'confirmed', 'planned': 'draft', 'unscheduled': 'not scheduled',
-                    'not_planned': 'not planned'}
-SECTION_FILE_NAME = {'RO': 'Romanian', 'EN': 'English'}
-
-
-def _overview_filename(conn):
-    """The export's file name, read like a title: who, which, when.
-
-    'All exams - from 2027-01-25.csv' with no filter;
-    'AC exams - Calculatoare, Year 2, English - draft - Winter session.csv'.
-    A series already fixes the specialization, year and section, so with a
-    series only the series is named; a search keeps its first words.
-    """
-    args = request.args
-    start, end, code = _overview_args()
-
-    def arg(key):
-        return (args.get(key) or '').strip()
-
-    def given(value, text, missing):     # '-' is the token for "none given"
-        return missing if value == store.NO_SPECIALIZATION else text
-
-    who = []
-    if arg('series'):
-        who.append(arg('series'))
-    else:
-        if arg('spec'):
-            who.append(given(arg('spec'), arg('spec'), 'no specialization'))
-        if arg('year'):
-            who.append(given(arg('year'), f'Year {arg("year")}', 'no year'))
-        if arg('section'):
-            section = arg('section').upper()
-            who.append(given(section, SECTION_FILE_NAME.get(section, section), 'no section'))
-    which = []
-    if args.get('status') in STATUS_FILE_NAME:
-        which.append(STATUS_FILE_NAME[args['status']])
-    if arg('q'):
-        words = _name_part(arg('q'))
-        if len(words) > 30:
-            words = words[:30].rsplit(' ', 1)[0]
-        which.append(f'matching {words}')
-
-    period = store.get_period(conn, args.get('period', type=int)) if args.get('period', type=int) else None
-    if period:
-        when = period['name'] or f'{period["date_from"]} to {period["date_to"]}'
-    elif start and end:
-        when = f'{start} to {end}'
-    else:
-        when = f'from {start}' if start else ''
-
-    head = f'{code} exams' if code else ('Exams' if who or which else 'All exams')
-    parts = [head, ', '.join(who)] + which + [when]
-    return ' - '.join(p for p in (_name_part(x) for x in parts) if p) + '.csv'
-
-
 @blueprint.get('/overview.csv')
 def overview_csv():
     with _db() as conn:
         exams = _overview_exams(conn)
-        name = _overview_filename(conn)
-    rows = [[exam['faculty_code'], exam['series'], exam['section'] or '', exam['specialization'] or '', exam['year'] or '',
-             exam['date'], exam.get('sub_slot') or exam['slot'] or '',
-             short_room_name({'name': exam['room_name']}) if exam['room_name'] else '',
-             exam['building'] or '', exam['subject'], exam['professor'], groups_text(exam['groups']),
-             exam['students'], STATUS_TEXT[exam['status']], exam['reason'] or '']
-            for exam in exams]
-    return _csv_response(['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala', 'cladire',
-                          'disciplina', 'profesor', 'grupe', 'studenti', 'status', 'motiv'], rows, name)
+        start, end, code = _overview_args()
+        name = csv_export.overview_filename(conn, request.args, start, end, code)
+    return csv_export.overview_export_csv(exams, name)
 
 
 @blueprint.get('/template.csv')
 def template():
-    return Response('\ufeff' + TEMPLATE, mimetype='text/csv',
-                    headers={'Content-Disposition': 'attachment; filename="exams-template.csv"'})
+    return csv_export.template_csv()
 
 
 # ── Demo only: sample files ──────────────────────────────────────────────

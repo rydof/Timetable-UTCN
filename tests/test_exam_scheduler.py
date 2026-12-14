@@ -680,7 +680,7 @@ def test_export_and_template(client):
     col = {name: i for i, name in enumerate(header)}
     by_subject = {r[col['disciplina']]: r for r in body}
     big = by_subject['Electronica digitala']
-    assert big[col['status']] == 'not scheduled' and big[col['motiv']].startswith('Needs 140 seats')
+    assert big[col['status']] == 'neplanificat' and big[col['motiv']].startswith('Needs 140 seats')
     groups = {r[col['grupe']] for r in body}
     assert '30221, 30222' in groups and 'toata seria' in groups
     rooms_in_csv = {r[col['sala']] for r in body} - {''}
@@ -702,7 +702,7 @@ def test_session_export_says_not_planned_yet_and_is_safe_in_excel(client, tmp_pa
                      "WHERE session_id = ? AND subject = 'Algoritmi'", (ac,))
     rows = read_csv(client.get(f'{B}/sessions/{ac}/export.csv?faculty=AC'))
     col = {name: i for i, name in enumerate(rows[0])}
-    assert {r[col['status']] for r in rows[1:]} == {'not planned yet'}      # never run: not "unscheduled"
+    assert {r[col['status']] for r in rows[1:]} == {'neplanificat încă'}      # never run: not "unscheduled"
     odd = next(r for r in rows[1:] if r[col['disciplina']] == 'Analiză; matematică')
     assert odd[col['profesor']] == "'=HYPERLINK(\"x\")"
     over = read_csv(client.get(B + '/overview.csv'))
@@ -1043,7 +1043,7 @@ def test_overview_filters_by_period_and_faculty_and_exports_csv(client):
     assert response.status_code == 200 and 'filename="AC exams.csv"' in response.headers['Content-Disposition']
     header, first = read_csv(response)[:2]
     assert header[:8] == ['facultate', 'serie', 'sectie', 'specializare', 'an', 'data', 'interval', 'sala']
-    assert first[:2] == ['AC', 'CTI2-A'] and first[5] == '2027-01-25' and 'not planned yet' in first
+    assert first[:2] == ['AC', 'CTI2-A'] and first[5] == '2027-01-25' and 'neplanificat încă' in first
 
 
 def test_overview_filters_by_series_specialization_and_status_like_the_screen(client):
@@ -1939,19 +1939,25 @@ def test_fixing_parts_of_a_split_exam_counts_their_combined_length(client):
 # ── Security hardening (SECURITY_AUDIT.md P2-P6) ─────────────────────────
 
 def test_only_the_platform_administrator_names_sessions(tmp_path):
-    admin = make_client(tmp_path / 'admin')
+    admin = make_client(tmp_path / 'shared')
     assert call(admin, 'AC', '/config')[1]['can_name_sessions'] is True
-    secretary = make_client(tmp_path / 'secretary', platform_admin=False)
+    secretary = make_client(tmp_path / 'shared', platform_admin=False)
     assert call(secretary, 'AC', '/config')[1]['can_name_sessions'] is False
     days = {'date_from': '2027-01-25', 'date_to': '2027-02-05'}
-    # Creating with a name is refused; without one (or an empty one) it works.
+    # Secretaries cannot create, rename, edit dates, or delete sessions.
     assert call(secretary, 'AC', '/periods', {**days, 'name': 'Mine'})[0] == 403
+    assert call(secretary, 'AC', '/periods', days)[0] == 403
     assert call(secretary, 'AC', '/sessions', {**days, 'name': 'Mine'})[0] == 403
-    status, data = call(secretary, 'AC', '/sessions', {**days, 'name': '  '})
-    assert status == 200 and data['session']['name'] is None
-    sid, period = data['session']['id'], data['session']['period_id']
-    status, data = call(secretary, 'IE', '/periods', {'date_from': '2027-06-14', 'date_to': '2027-07-02'})
+    assert call(secretary, 'AC', '/sessions', {**days, 'name': '  '})[0] == 403
+    # Admin creates the session; secretary can open its faculty part, but not rename/edit dates/delete.
+    status, data = call(admin, 'AC', '/periods', days)
     assert status == 200 and data['period']['name'] is None
+    period = data['period']['id']
+    status, data = call(secretary, 'AC', '/sessions', days)
+    assert status == 200 and data['session']['name'] is None
+    sid = data['session']['id']
+    assert call(secretary, 'AC', f'/periods/{period}/dates', {'date_from': '2027-01-25', 'date_to': '2027-02-06'})[0] == 403
+    assert call(secretary, 'AC', f'/periods/{period}/delete', {})[0] == 403
     # Renaming, even to nothing, is refused and changes nothing.
     for path in (f'/sessions/{sid}/rename', f'/periods/{period}/rename'):
         status, data = call(secretary, 'AC', path, {'name': 'Renamed'})
@@ -2038,3 +2044,206 @@ def test_the_demo_answers_only_on_localhost(tmp_path):
     # Still passwordless: no login, no CSRF token needed.
     client = app.test_client()
     assert client.post(B + '/faculties', json={'code': 'ZZ', 'name': 'Zed'}).status_code == 200
+
+
+def test_calendar_problem_handles_utc_freshness_across_dst_fallback():
+    from datetime import datetime, timezone
+    from plugins.exam_scheduler.availability import calendar_problem
+    # 2026-10-25 00:30 UTC is 03:30 EEST; 01:30 UTC is 03:30 EET (1h elapsed, not 0h/2h)
+    cal = {'freshness': {'status': 'ok', 'last_success': '2026-10-25T00:30:00Z',
+                         'window': {'from': '2026-10-25', 'to': '2026-10-25'}}}
+    assert calendar_problem(cal, date(2026, 10, 25), datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc)) is None
+
+
+def test_import_plan_excludes_removed_exams_from_shared_overflow_and_flags_duration(tmp_path):
+    from plugins.exam_scheduler import samples, store
+    with samples.sqlite_db(tmp_path / 'imp.db')() as conn:
+        store.ensure_schema(conn)
+        sid = store.create_session(conn, 'AC', '2027-01-25', '2027-01-29')
+        r1 = conn.execute("INSERT INTO exam_rooms (email, name, capacity) VALUES ('r1@u', 'R1', 100)").lastrowid
+        conn.execute("INSERT INTO exam_faculty_rooms (faculty_code, room_id) VALUES ('AC', ?)", (r1,))
+        rows = [
+            {'key': 'k1', 'code': None, 'subject': 'S1', 'professor': 'P1', 'series': 'CTI',
+             'groups': ['30221'], 'students': 20, 'duration': 90, 'spacing': 0, 'date': '2027-01-25',
+             'specialization': None, 'year': None, 'section': None, 'source_file': 'a.csv'},
+            {'key': 'k2', 'code': None, 'subject': 'S2', 'professor': 'P1', 'series': 'CTI',
+             'groups': ['30222'], 'students': 20, 'duration': 90, 'spacing': 0, 'date': '2027-01-25',
+             'specialization': None, 'year': None, 'section': None, 'source_file': 'a.csv'},
+        ]
+        store.apply_import(conn, sid, {'a.csv': rows})
+        e1, e2 = [e['id'] for e in store.exams(conn, sid)]
+        for eid in (e1, e2):
+            conn.execute("INSERT INTO exam_assignments (exam_id, date, slot, room_id) VALUES (?, '2027-01-25', '08:00-11:00', ?)", (eid, r1))
+        store.confirm(conn, store.get_session(conn, sid))
+
+        # Removing S2 and increasing S1 to 120 min fits 180 min -> no overflow
+        plan_ok = store.import_plan(conn, sid, {'a.csv': [{**rows[0], 'duration': 120}]})
+        assert plan_ok['moved'] == []
+        assert len(plan_ok['removed']) == 1
+
+        # Keeping S2 (90 min) and increasing S1 to 120 min -> 210 > 180 -> duration_exceeded
+        plan_over = store.import_plan(conn, sid, {'a.csv': [{**rows[0], 'duration': 120}, rows[1]]})
+        assert len(plan_over['moved']) == 2
+        assert all(m.get('duration_exceeded') and m.get('outgrown') for m in plan_over['moved'])
+
+
+def test_overview_does_not_merge_drafts_from_other_faculties_into_sub_slots(tmp_path):
+    from plugins.exam_scheduler import samples, store
+    with samples.sqlite_db(tmp_path / 'ov.db')() as conn:
+        store.ensure_schema(conn)
+        s_ac = store.create_session(conn, 'AC', '2027-01-25', '2027-01-29')
+        s_ie = store.create_session(conn, 'IE', '2027-01-25', '2027-01-29')
+        r1 = conn.execute("INSERT INTO exam_rooms (email, name, capacity) VALUES ('r1@u', 'R1', 100)").lastrowid
+        e_ac = store.add_exam(conn, s_ac, {
+            'key': 'k1', 'code': None, 'subject': 'S1', 'professor': 'P1', 'series': 'CTI',
+            'groups': ['30221'], 'students': 20, 'duration': 60, 'spacing': 0, 'date': '2027-01-25',
+            'specialization': None, 'year': None, 'section': None, 'source_file': '(added by hand)',
+        })
+        e_ie = store.add_exam(conn, s_ie, {
+            'key': 'k2', 'code': None, 'subject': 'S2', 'professor': 'P1', 'series': 'IE1',
+            'groups': ['101'], 'students': 20, 'duration': 60, 'spacing': 0, 'date': '2027-01-25',
+            'specialization': None, 'year': None, 'section': None, 'source_file': '(added by hand)',
+        })
+        conn.execute("INSERT INTO exam_assignments (exam_id, date, slot, room_id) VALUES (?, '2027-01-25', '08:00-11:00', ?)", (e_ac, r1))
+        store.confirm(conn, store.get_session(conn, s_ac))
+        conn.execute("INSERT INTO exam_assignments (exam_id, date, slot, room_id) VALUES (?, '2027-01-25', '08:00-11:00', ?)", (e_ie, r1))
+        ov = store.overview(conn)
+        assert all(item['sub_slot'] is None for item in ov)
+
+
+def test_admin_only_rooms_and_period_dates_and_faculty_removal_guard(tmp_path):
+    admin = make_client(tmp_path / 'shared')
+    secretary = make_client(tmp_path / 'shared', platform_admin=False)
+    rid = call(admin, 'AC', '/rooms')[1]['rooms'][0]['id']
+    assert call(secretary, 'AC', f'/rooms/{rid}', {'capacity': 50})[0] == 403
+    assert call(admin, 'AC', f'/rooms/{rid}', {'capacity': 50})[0] == 200
+
+    # Period date extension & shrinking guard
+    p_id = call(admin, 'AC', '/periods', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['period']['id']
+    sid = call(secretary, 'AC', f'/periods/{p_id}/open', {})[1]['session']['id']
+    call(secretary, 'AC', f'/sessions/{sid}/exams', {
+        'subject': 'Algoritmi', 'professor': 'A. Popescu', 'series': 'CTI2-A',
+        'date': '2027-01-29', 'students': '30',
+    })
+    assert call(admin, 'AC', f'/periods/{p_id}/dates', {'date_from': '2027-01-25', 'date_to': '2027-01-28'})[0] == 409
+    assert call(admin, 'AC', f'/periods/{p_id}/dates', {'date_from': '2027-01-25', 'date_to': '2027-02-02'})[0] == 200
+
+
+def test_cross_session_group_clashes_and_selective_confirm_and_inline_edit(tmp_path):
+    admin = make_client(tmp_path / 'cs')
+    p1 = call(admin, 'AC', '/periods', {'date_from': '2027-01-25', 'date_to': '2027-01-29', 'name': 'Regular'})[1]['period']['id']
+    p2 = call(admin, 'AC', '/periods', {'date_from': '2027-01-25', 'date_to': '2027-01-30', 'name': 'Retake'})[1]['period']['id']
+    s1 = call(admin, 'AC', f'/periods/{p1}/open', {})[1]['session']['id']
+    s2 = call(admin, 'AC', f'/periods/{p2}/open', {})[1]['session']['id']
+
+    call(admin, 'AC', f'/sessions/{s1}/exams', {
+        'subject': 'Algoritmi', 'professor': 'A. Popescu', 'series': 'CTI2-A',
+        'groups': '30221', 'date': '2027-01-25', 'students': '20',
+    })
+    call(admin, 'AC', f'/sessions/{s1}/run', {})
+    e1 = call(admin, 'AC', f'/sessions/{s1}')[1]['exams'][0]['id']
+    # Selective confirm
+    st, res = call(admin, 'AC', f'/sessions/{s1}/confirm', {'exam_ids': [e1]})
+    assert st == 200 and res['booked'] == 1
+    slot1 = res['detail']['exams'][0]['confirmed']['slot']
+
+    # Retake session with same group 30221 on same day must avoid slot1
+    call(admin, 'AC', f'/sessions/{s2}/exams', {
+        'subject': 'Fizica', 'professor': 'B. Ionescu', 'series': 'CTI2-A',
+        'groups': '30221', 'date': '2027-01-25', 'students': '20',
+    })
+    call(admin, 'AC', f'/sessions/{s2}/run', {})
+    d2 = call(admin, 'AC', f'/sessions/{s2}')[1]
+    assert d2['exams'][0]['assignment']['slot'] != slot1
+
+    # Inline edit keeping valid booking
+    st, ed = call(admin, 'AC', f'/sessions/{s1}/exams/{e1}', {
+        'subject': 'Algoritmi II', 'professor': 'A. Popescu', 'series': 'CTI2-A',
+        'groups': '30221', 'date': '2027-01-25', 'students': '22',
+    })
+    assert st == 200 and not ed['booking_released']
+    assert ed['detail']['exams'][0]['confirmed'] is not None
+
+    # Inline edit changing day requires confirmation
+    st, ed_req = call(admin, 'AC', f'/sessions/{s1}/exams/{e1}', {
+        'subject': 'Algoritmi II', 'professor': 'A. Popescu', 'series': 'CTI2-A',
+        'groups': '30221', 'date': '2027-01-26', 'students': '22',
+    })
+    assert st == 409 and ed_req['needs_confirmation'] is True
+
+
+def test_delete_file_and_professor_warnings(tmp_path):
+    admin = make_client(tmp_path / 'df')
+    p_id = call(admin, 'AC', '/periods', {'date_from': '2027-01-25', 'date_to': '2027-01-29'})[1]['period']['id']
+    s_ac = call(admin, 'AC', f'/periods/{p_id}/open', {})[1]['session']['id']
+    s_ie = call(admin, 'IE', f'/periods/{p_id}/open', {})[1]['session']['id']
+    call(admin, 'IE', f'/sessions/{s_ie}/exams', {
+        'subject': 'Electrotehnica', 'professor': 'A. Popescu', 'series': 'IE1',
+        'date': '2027-01-25', 'students': '30',
+    })
+    st, imp = call(admin, 'AC', f'/sessions/{s_ac}/import', {
+        'files': [{'filename': 'cti.csv', 'content': 'disciplina;profesor;data;studenti\nAlgoritmi;Conf. dr. Popescu A.;25.01.2027;30\n'}]
+    })
+    assert st == 200 and len(imp['warnings']) == 1
+    st, rem = call(admin, 'AC', f'/sessions/{s_ac}/files/delete', {'filename': 'cti.csv'})
+    assert st == 200 and rem['removed'] == 1
+    assert rem['detail']['exams'] == []
+
+
+def test_demo_role_header_switches_admin_secretary_and_user(tmp_path):
+    from plugins.exam_scheduler import demo
+    app = demo.create_app(tmp_path / 'demo_roles.db')
+    client = app.test_client()
+    base = 'http://127.0.0.1:5050'
+
+    # Default / admin
+    r = client.get(B + '/config', base_url=base, headers={'X-Demo-Role': 'admin'})
+    assert r.status_code == 200 and r.get_json()['can_manage_sessions'] is True and r.get_json()['can_manage_rooms'] is True
+    assert client.post(B + '/periods', base_url=base, headers={'X-Demo-Role': 'admin'},
+                       json={'date_from': '2027-01-25', 'date_to': '2027-01-29'}).status_code == 200
+
+    # Secretary
+    r = client.get(B + '/config', base_url=base, headers={'X-Demo-Role': 'secretary'})
+    assert r.status_code == 200 and r.get_json()['can_manage_sessions'] is False and r.get_json()['can_manage_rooms'] is False
+    assert client.post(B + '/periods', base_url=base, headers={'X-Demo-Role': 'secretary'},
+                       json={'date_from': '2027-02-01', 'date_to': '2027-02-05'}).status_code == 403
+    assert client.get(B + '/periods', base_url=base, headers={'X-Demo-Role': 'secretary'}).status_code == 200
+
+    # Normal user
+    assert client.get(B + '/config', base_url=base, headers={'X-Demo-Role': 'user'}).status_code == 401
+
+
+def test_secretary_locked_to_linked_outlook_email_and_cannot_manage_faculties(tmp_path):
+    from plugins.exam_scheduler import demo
+    app = demo.create_app(tmp_path / 'outlook.db')
+    client = app.test_client()
+    base = 'http://127.0.0.1:5050'
+
+    # Secretary cannot add/delete faculties or link emails
+    assert client.post(B + '/faculties', base_url=base, headers={'X-Demo-Role': 'secretary'},
+                       json={'code': 'ZZ', 'name': 'Zed'}).status_code == 403
+    assert client.post(B + '/faculties/IE/delete', base_url=base,
+                       headers={'X-Demo-Role': 'secretary'}, json={}).status_code == 403
+    assert client.post(B + '/faculties/AC/secretaries', base_url=base,
+                       headers={'X-Demo-Role': 'secretary'}, json={'email': 'x@utcluj.ro'}).status_code == 403
+
+    # Secretary linked to AC is locked to AC even if they spoof X-Faculty: IE
+    cfg = client.get(B + '/config', base_url=base,
+                     headers={'X-Demo-Role': 'secretary', 'X-Demo-Email': 'secretariat.ac@utcluj.ro', 'X-Faculty': 'IE'}).get_json()
+    assert cfg['locked_faculty'] == 'AC' and cfg['can_manage_faculties'] is False
+
+    # Admin creates a period and opens IE's part; AC secretary cannot access IE's session
+    p_id = client.post(B + '/periods', base_url=base, headers={'X-Demo-Role': 'admin'},
+                       json={'date_from': '2027-01-25', 'date_to': '2027-01-29'}).get_json()['period']['id']
+    ie_sid = client.post(B + f'/periods/{p_id}/open', base_url=base,
+                         headers={'X-Demo-Role': 'admin', 'X-Faculty': 'IE'}, json={}).get_json()['session']['id']
+    assert client.get(B + f'/sessions/{ie_sid}', base_url=base,
+                      headers={'X-Demo-Role': 'secretary', 'X-Demo-Email': 'secretariat.ac@utcluj.ro', 'X-Faculty': 'IE'}).status_code == 403
+
+    # Admin can link and unlink a new Outlook email
+    res = client.post(B + '/faculties/AC/secretaries', base_url=base,
+                      headers={'X-Demo-Role': 'admin'}, json={'email': 'nou@utcluj.ro'})
+    assert res.status_code == 200 and any(s['email'] == 'nou@utcluj.ro' for s in res.get_json()['secretaries'])
+    res = client.post(B + '/faculties/AC/secretaries/delete', base_url=base,
+                      headers={'X-Demo-Role': 'admin'}, json={'email': 'nou@utcluj.ro'})
+    assert res.status_code == 200 and not any(s['email'] == 'nou@utcluj.ro' for s in res.get_json()['secretaries'])

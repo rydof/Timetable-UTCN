@@ -1606,33 +1606,6 @@ a.ep-chip {
 .ep-step-body {
   flex: 1;
 }
-.ep-step-go {
-  align-self: center;
-  flex: none;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-.ep-step button:hover .ep-step-go,
-.ep-step button:focus-visible .ep-step-go,
-.ep-step.current .ep-step-go {
-  opacity: 1;
-}
-.ep-step.current .ep-step-go {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--surface);
-}
-@media (hover: none) {
-  .ep-step-go {
-    opacity: 1;
-  }
-}
 
 /* Where a step led: a ring that fades out twice. */
 @keyframes ep-spotlight {
@@ -2131,4 +2104,23 @@ a.ep-chip {
 }
 .ep-exam-card .ep-card-title > * {
   min-width: 0;
+}
+
+.ep-demo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.ep-demo-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
 }

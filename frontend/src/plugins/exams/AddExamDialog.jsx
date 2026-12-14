@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react'
-import { useModal } from './useModal'
+import { ask } from './ConfirmDialog'
+import { useBackdropDismiss, useModal } from './useModal'
 import { SECTION_NAMES } from './examLib'
 
 // "Add an exam": one exam typed by hand (missing from a file, or sent later).
@@ -19,13 +20,32 @@ const EMPTY = {
   code: ''
 }
 
-export default function AddExamDialog({ call, session, exams, setDetail, onClose, onAdded }) {
-  const [form, setForm] = useState({ ...EMPTY, date: session.date_from })
+function initialForm(session, exam) {
+  if (!exam) return { ...EMPTY, date: session.date_from }
+  return {
+    subject: exam.subject || '',
+    professor: exam.professor || '',
+    series: exam.series || '',
+    specialization: exam.specialization || '',
+    year: exam.year || '',
+    section: exam.section || '',
+    date: exam.date || session.date_from,
+    students: String(exam.students ?? ''),
+    groups: (exam.groups || []).join(', '),
+    duration: exam.duration && exam.duration !== 180 ? String(exam.duration) : '',
+    spacing: String(exam.spacing ?? 0),
+    code: exam.code || ''
+  }
+}
+
+export default function AddExamDialog({ call, session, exams, professors = [], exam = null, setDetail, onClose, onAdded }) {
+  const editing = Boolean(exam)
+  const [form, setForm] = useState(() => initialForm(session, exam))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const box = useRef(null)
   const first = useRef(null)
-  const pressedOutside = useRef(false)
+  const backdrop = useBackdropDismiss(onClose)
 
   useModal(box, onClose, { initialFocusRef: first })
 
@@ -52,38 +72,43 @@ export default function AddExamDialog({ call, session, exams, setDetail, onClose
   async function submit(event) {
     event.preventDefault()
     setBusy(true)
-    const res = await call(`/sessions/${session.id}/exams`, form)
+    const path = editing ? `/sessions/${session.id}/exams/${exam.id}` : `/sessions/${session.id}/exams`
+    let res = await call(path, form)
+    if (res.status === 409 && res.data?.needs_confirmation) {
+      setBusy(false)
+      const ok = await ask({
+        title: `Update ${form.subject}?`,
+        body: res.data.reason,
+        confirm: 'Update and release room',
+        tone: 'danger'
+      })
+      if (!ok) return
+      setBusy(true)
+      res = await call(path, { ...form, force: true })
+    }
     setBusy(false)
     if (res.ok) {
       setDetail(res.data.detail)
-      onAdded?.(res.data.exam_id)
+      onAdded?.(res.data.exam_id, res.data.placed)
       onClose()
-    } else setError(res.data?.error || 'The exam could not be added.')
+    } else setError(res.data?.error || (editing ? 'The exam could not be updated.' : 'The exam could not be added.'))
   }
 
   const ready = form.subject.trim() && form.professor.trim() && form.series.trim() && form.date && form.students
 
   return (
-    <div
-      className="ep-overlay"
-      onMouseDown={(e) => {
-        pressedOutside.current = e.target === e.currentTarget
-      }}
-      onMouseUp={(e) => {
-        if (pressedOutside.current && e.target === e.currentTarget) onClose()
-        pressedOutside.current = false
-      }}
-    >
+    <div className="ep-overlay" {...backdrop}>
       <div ref={box} className="ep-dialog ep-add-exam" role="dialog" aria-modal="true" aria-labelledby="ep-add-exam-title">
         <div className="ep-dialog-head">
-          <h3 id="ep-add-exam-title">Add an exam</h3>
+          <h3 id="ep-add-exam-title">{editing ? 'Edit exam' : 'Add an exam'}</h3>
           <button type="button" className="ep-dismiss" aria-label="Close" onClick={onClose}>
             ×
           </button>
         </div>
         <p className="ep-hint">
-          For an exam missing from the files. If a file sent later lists it, the file takes it over and
-          what you fixed for it stays.
+          {editing
+            ? 'Changes keep the exam’s room and interval whenever it still fits.'
+            : 'For an exam missing from the files. If a file sent later lists it, the file takes it over and what you fixed for it stays.'}
         </p>
         <form className="ep-add-exam-form" onSubmit={submit}>
           <label className="ep-field ep-span-2">
@@ -92,7 +117,12 @@ export default function AddExamDialog({ call, session, exams, setDetail, onClose
           </label>
           <label className="ep-field ep-span-2">
             Professor
-            <input value={form.professor} onChange={set('professor')} required />
+            <input value={form.professor} onChange={set('professor')} list="ep-professor-list" required />
+            <datalist id="ep-professor-list">
+              {professors.map((p) => (
+                <option key={p} value={p} />
+              ))}
+            </datalist>
           </label>
           <label className="ep-field">
             Series
@@ -167,7 +197,7 @@ export default function AddExamDialog({ call, session, exams, setDetail, onClose
               Cancel
             </button>
             <button type="submit" className="btn primary" disabled={busy || !ready}>
-              {busy ? 'Adding…' : 'Add the exam'}
+              {busy ? (editing ? 'Saving…' : 'Adding…') : editing ? 'Save changes' : 'Add the exam'}
             </button>
           </div>
         </form>

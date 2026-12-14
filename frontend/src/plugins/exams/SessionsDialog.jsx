@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import PeriodPicker from './PeriodPicker'
 import { ask } from './ConfirmDialog'
-import { useModal } from './useModal'
+import { useBackdropDismiss, useModal } from './useModal'
 import { periodText, plural, sessionPhase, sessionTitle, suggestSessionName } from './examLib'
 
 const PHASE_LABEL = { past: 'Past', current: 'In progress', upcoming: 'Upcoming' }
@@ -16,10 +16,11 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
   const [name, setName] = useState('')
   const [nameTouched, setNameTouched] = useState(false)
   const [editing, setEditing] = useState(null) // {id, text}
+  const [editingDates, setEditingDates] = useState(null) // {id, from, to}
   const [message, setMessage] = useState(null)
   const [busy, setBusy] = useState(false)
   const box = useRef(null)
-  const pressedOutside = useRef(false)
+  const backdrop = useBackdropDismiss(onClose)
   const suggested = suggestSessionName(period.from, period.to)
   const nameValue = nameTouched ? name : suggested
 
@@ -72,6 +73,21 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
     changed(res.data.periods, `Renamed to ${sessionTitle(res.data.period)} for every faculty.`)
   }
 
+  async function saveDates(p) {
+    setBusy(true)
+    const res = await call(`/periods/${p.id}/dates`, {
+      date_from: editingDates.from,
+      date_to: editingDates.to
+    })
+    setBusy(false)
+    if (!res.ok) {
+      setMessage({ error: true, text: res.data?.error || 'The dates were not saved.' })
+      return
+    }
+    setEditingDates(null)
+    changed(res.data.periods, `Updated dates for ${sessionTitle(res.data.period)}.`)
+  }
+
   async function remove(p) {
     const ok = await ask({
       title: `Delete ${sessionTitle(p)}?`,
@@ -86,16 +102,7 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
   }
 
   return (
-    <div
-      className="ep-overlay"
-      onMouseDown={(e) => {
-        pressedOutside.current = e.target === e.currentTarget
-      }}
-      onMouseUp={(e) => {
-        if (pressedOutside.current && e.target === e.currentTarget) onClose()
-        pressedOutside.current = false
-      }}
-    >
+    <div className="ep-overlay" {...backdrop}>
       <div
         ref={box}
         className="ep-dialog ep-dialog-wide"
@@ -162,6 +169,28 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
                         Cancel
                       </button>
                     </form>
+                  ) : editingDates?.id === p.id ? (
+                    <form
+                      className="ep-dialog-form"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        saveDates(p)
+                      }}
+                    >
+                      <strong>Edit dates for {sessionTitle(p)}</strong>
+                      <PeriodPicker
+                        value={{ from: editingDates.from, to: editingDates.to }}
+                        onChange={(r) => setEditingDates({ id: p.id, from: r.from, to: r.to })}
+                      />
+                      <div className="ep-row">
+                        <button type="submit" className="btn primary" disabled={busy || !editingDates.from || !editingDates.to}>
+                          {busy ? 'Saving…' : 'Save dates'}
+                        </button>
+                        <button type="button" className="btn ghost" onClick={() => setEditingDates(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
                   ) : (
                     <>
                       <span className="ep-manage-item">
@@ -177,14 +206,24 @@ export default function SessionsDialog({ call, onClose, onChanged, canName }) {
                       </span>
                       <span className="ep-manage-actions">
                         {canName && (
-                          <button
-                            type="button"
-                            className="ep-link"
-                            onClick={() => setEditing({ id: p.id, text: p.name || '' })}
-                            aria-label={`Rename ${sessionTitle(p)}`}
-                          >
-                            Rename
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="ep-link"
+                              onClick={() => setEditing({ id: p.id, text: p.name || '' })}
+                              aria-label={`Rename ${sessionTitle(p)}`}
+                            >
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              className="ep-link"
+                              onClick={() => setEditingDates({ id: p.id, from: p.date_from, to: p.date_to })}
+                              aria-label={`Edit dates for ${sessionTitle(p)}`}
+                            >
+                              Edit dates
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"

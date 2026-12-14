@@ -172,9 +172,6 @@ export default function SessionBar({ detail, setSessionId, setView, actions, cal
                   </strong>
                   <span>{item.text}</span>
                 </span>
-                <span className="ep-step-go" aria-hidden="true">
-                  {item.go}
-                </span>
               </button>
             </li>
           )

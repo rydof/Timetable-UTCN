@@ -142,7 +142,7 @@ function SeriesTable({ series }) {
   )
 }
 
-export default function OverviewView({ call, detail, faculty, onOpenFaculty, today: todayProp }) {
+export default function OverviewView({ call, detail, faculty, lockedFaculty, onOpenFaculty, sessionsVersion, today: todayProp }) {
   const today = todayProp || todayIso()
   const openSession = detail?.session
   // With a session open, start on it.
@@ -188,7 +188,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
     return () => {
       current = false
     }
-  }, [call, queryString])
+  }, [call, queryString, sessionsVersion])
 
   const exams = data?.exams || []
   // Each menu offers what the menus before it leave: faculty, then
@@ -519,7 +519,7 @@ export default function OverviewView({ call, detail, faculty, onOpenFaculty, tod
                   <span className="ep-hint">
                     {plural(group.series.length, 'series', 'series')} · {countsText(statusCounts(list))}
                   </span>
-                  {onOpenFaculty && (
+                  {onOpenFaculty && (!lockedFaculty || own) && (
                     <button type="button" className="ep-link ep-no-print" onClick={() => onOpenFaculty(group.code)}>
                       {own ? 'Open my sessions' : `Open ${group.code} sessions`}
                     </button>

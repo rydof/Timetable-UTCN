@@ -1,6 +1,6 @@
 import React, { useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { useModal } from './useModal'
+import { useBackdropDismiss, useModal } from './useModal'
 
 // The planner's own confirmation dialog, in place of the browser's popup.
 //
@@ -19,7 +19,7 @@ function ConfirmDialog({ title, body, items, confirm, cancel, tone, done }) {
   const box = useRef(null)
   const safe = useRef(null)
   const go = useRef(null)
-  const pressedOutside = useRef(false)
+  const backdrop = useBackdropDismiss(() => done(false))
   const paragraphs = [].concat(body || [])
 
   useModal(box, () => done(false), {
@@ -28,16 +28,7 @@ function ConfirmDialog({ title, body, items, confirm, cancel, tone, done }) {
   })
 
   return (
-    <div
-      className="ep-overlay ep-confirm-overlay"
-      onMouseDown={(e) => {
-        pressedOutside.current = e.target === e.currentTarget
-      }}
-      onMouseUp={(e) => {
-        if (pressedOutside.current && e.target === e.currentTarget) done(false)
-        pressedOutside.current = false
-      }}
-    >
+    <div className="ep-overlay ep-confirm-overlay" {...backdrop}>
       <div
         ref={box}
         className={`ep-dialog ep-confirm ${tone}`}

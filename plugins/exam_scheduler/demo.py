@@ -40,7 +40,14 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from plugins import register_plugins
-from plugins.exam_scheduler import samples
+from plugins.exam_scheduler import samples, store
+
+DEMO_SECRETARIES = (
+    ('secretariat.ac@utcluj.ro', 'AC'),
+    ('secretariat.ie@utcluj.ro', 'IE'),
+    ('secretariat.fau@utcluj.ro', 'FAU'),
+    ('secretariat.etti@utcluj.ro', 'ETTI'),
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / 'frontend' / 'dist'
@@ -95,10 +102,31 @@ def create_app(db_path=None, fresh=False, sample_set=samples.DEMO, timetable=Non
         inventory, availability = sample_set.inventory, sample_set.simulated_availability
         with db() as conn:
             sample_set.seed(conn)        # only the first time: later edits are kept
+    with db() as conn:
+        store.ensure_schema(conn)
+        if not store.secretaries(conn):
+            for email, fac in DEMO_SECRETARIES:
+                if store.faculty_exists(conn, fac):
+                    store.add_secretary(conn, email, fac)
     app = Flask(__name__, static_folder=None)
+
+    def _demo_role():
+        role = (request.headers.get('X-Demo-Role') or request.args.get('demo_role') or 'admin').strip().lower()
+        return role if role in ('admin', 'secretary', 'user') else 'admin'
+
+    def _demo_email():
+        role = _demo_role()
+        if role == 'admin':
+            return 'admin@utcluj.ro'
+        if role == 'secretary':
+            return (request.headers.get('X-Demo-Email') or request.args.get('demo_email')
+                    or 'secretariat.ac@utcluj.ro').strip().lower()
+        return None
+
     register_plugins(app, services={
-        'is_admin': lambda: True,
-        'is_platform_admin': lambda: True,
+        'is_admin': lambda: _demo_role() in ('admin', 'secretary'),
+        'is_platform_admin': lambda: _demo_role() == 'admin',
+        'current_user_email': _demo_email,
         'csrf_valid': lambda: True,
         'csrf_token': lambda: 'demo',
         'db': db,

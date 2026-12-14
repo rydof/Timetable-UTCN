@@ -9,7 +9,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 
-# Rooms are booked only on these fixed intervals (editable in the Rooms screen).
+# Rooms are booked only on these fixed 3-hour university intervals (starting at 08:00).
 DEFAULT_SLOTS = ('08:00-11:00', '11:00-14:00', '14:00-17:00', '17:00-20:00')
 MAX_DURATION = 180          # minutes; an exam must fit one booking interval
 SPACINGS = (0, 1, 2)        # empty seats between students: seats needed = students x (spacing + 1)
@@ -149,6 +149,7 @@ class Problem:
     # faculty, source: who occupies it, e.g. "the Timetable" or "faculty IE".
     blocked: dict = field(default_factory=dict)
     professor_busy: dict = field(default_factory=dict)  # (professor key, day, slot) -> reason
+    group_busy: dict = field(default_factory=dict)      # (unit, day, slot) -> reason
     pins: dict = field(default_factory=dict)          # exam_id -> (slot | None, room_id | None)
     locked: dict = field(default_factory=dict)        # exam_id -> (slot, room_id), confirmed
     previous: dict = field(default_factory=dict)      # exam_id -> (slot, room_id)

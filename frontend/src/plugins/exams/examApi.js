@@ -4,10 +4,20 @@ const BASE = '/api/plugins/exam_scheduler'
 let csrfToken = null
 let inFlight = null
 let faculty = ''
+let demoRole = ''
+let demoEmail = ''
 
 // TODO(outlook-login): the faculty will come from the signed-in account.
 export function setFaculty(code) {
   faculty = code || ''
+}
+
+export function setDemoRole(role) {
+  demoRole = role || ''
+}
+
+export function setDemoEmail(email) {
+  demoEmail = email || ''
 }
 
 async function token() {
@@ -27,6 +37,8 @@ async function token() {
 async function send(path, body) {
   const options = { method: body === undefined ? 'GET' : 'POST', headers: {} }
   if (faculty) options.headers['X-Faculty'] = faculty
+  if (demoRole) options.headers['X-Demo-Role'] = demoRole
+  if (demoEmail) options.headers['X-Demo-Email'] = demoEmail
   if (body !== undefined) {
     options.headers['Content-Type'] = 'application/json'
     const csrf = await token()
@@ -57,8 +69,13 @@ export async function api(path, body) {
 
 // Links (downloads) cannot send headers, so the faculty goes in the query.
 export function href(path) {
-  if (!faculty) return BASE + path
-  return BASE + path + (path.includes('?') ? '&' : '?') + `faculty=${encodeURIComponent(faculty)}`
+  let url = BASE + path
+  const params = []
+  if (faculty) params.push(`faculty=${encodeURIComponent(faculty)}`)
+  if (demoRole) params.push(`demo_role=${encodeURIComponent(demoRole)}`)
+  if (demoEmail) params.push(`demo_email=${encodeURIComponent(demoEmail)}`)
+  if (!params.length) return url
+  return url + (url.includes('?') ? '&' : '?') + params.join('&')
 }
 
 export function resetToken() {

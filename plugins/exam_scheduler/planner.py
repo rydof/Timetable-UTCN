@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import json
 
 from . import store
 from .availability import blocked_slots
@@ -54,7 +55,12 @@ def build_problem(conn, session, inventory, payload, now=None):
                         'room_blocked', 'blocked on the Rooms screen', 'a block on the Rooms screen')
 
     ids = {e.id for e in exams}
-    locked, professor_busy = {}, {}
+    locked, professor_busy, group_busy = {}, {}, {}
+    series_members = {}
+    for e in exams:
+        if e.series:
+            series_members.setdefault(norm(e.series), set()).update(
+                u for u in e.groups if not u.startswith('series '))
     for booking in store.bookings_in(conn, session['date_from'], session['date_to']):
         if booking['exam_id'] in ids:          # our own confirmed exam: locked in place
             locked[booking['exam_id']] = (booking['slot'], booking['room_id'])
@@ -65,10 +71,24 @@ def build_problem(conn, session, inventory, payload, now=None):
         blocked[(booking['room_id'], day, booking['slot'])] = (
             'faculty', f'confirmed by {who} ({booking["subject"]})', who)
         professor_busy[(booking['professor_norm'], day, booking['slot'])] = f'{booking["subject"]} at {who}'
+        if booking['faculty_code'] == faculty:
+            b_groups = json.loads(booking['groups_json'] or '[]') if booking.get('groups_json') else []
+            b_series = (booking.get('series') or '').strip()
+            reason = f'{booking["subject"]} at {who}'
+            if b_groups:
+                for g in b_groups:
+                    group_busy[(g, day, booking['slot'])] = reason
+            elif b_series:
+                group_busy[(series_unit(b_series), day, booking['slot'])] = reason
+                for g in series_members.get(norm(b_series), ()):
+                    group_busy[(g, day, booking['slot'])] = reason
+            if b_series:
+                group_busy.setdefault((series_unit(b_series), day, booking['slot']), reason)
 
     favorites = store.favorites(conn, faculty)
     problem = Problem(
-        exams=exams, rooms=rooms, slots=slots, blocked=blocked, professor_busy=professor_busy,
+        exams=exams, rooms=rooms, slots=slots, blocked=blocked,
+        professor_busy=professor_busy, group_busy=group_busy,
         pins={k: v for k, v in store.pins(conn, session['id']).items() if k not in locked},
         locked=locked, previous=store.assignments(conn, session['id']),
         favorites={e.id: favorites.get((e.subject_key, e.professor_key), set()) for e in exams},
@@ -145,7 +165,7 @@ def place_now(conn, session, exam_id, inventory, payload, now=None):
         sharing = []                      # the professor's other parts packed in this room and interval
         for other, (other_slot, other_room) in others:
             if other_slot == slot:
-                what = _clash(exam, other, room_id, other_room)
+                what = _clash(exam, other, room_id, other_room, slot_minutes(slot))
                 if what:
                     reasons.append(f'Clashes with "{other.subject}" in {slot} ({what}).')
                 elif other_room == room_id:
@@ -169,8 +189,32 @@ def place_now(conn, session, exam_id, inventory, payload, now=None):
             return {'moved': moved, 'slot': slot, 'room_id': room_id, 'conflicts': []}
     slot = slots[0] if slots else None
     room_id = rooms[0] if rooms else None
-    conflicts = problems(slot, room_id) if slot and room_id else []
-    if not conflicts:
-        conflicts = [f'No faculty room is free in {pin_slot} with the seats it needs.' if pin_slot
-                     else 'The room is not free in any interval that day.']
+    conflicts = []
+    if pin_slot and pin_room:
+        conflicts = problems(pin_slot, pin_room)
+    elif pin_slot:
+        if not problem.rooms:
+            conflicts = ['The faculty has no rooms yet.']
+        elif (exam.professor_key, exam.day, pin_slot) in problem.professor_busy:
+            conflicts = [f'{exam.professor} in {pin_slot}: '
+                         f'{problem.professor_busy[(exam.professor_key, exam.day, pin_slot)]}']
+        elif pin_slot not in problem.slots or exam.duration > slot_minutes(pin_slot):
+            conflicts = [f'The exam lasts {exam.duration} min; {pin_slot} is shorter.']
+        else:
+            conflicts = problems(pin_slot, room_id) if room_id else []
+            if not conflicts:
+                conflicts = [f'No faculty room is free in {pin_slot} with the seats it needs.']
+    elif pin_room:
+        room = problem.room(pin_room)
+        if room is None:
+            conflicts = ["The room is no longer in the faculty's list."]
+        elif room.capacity is None:
+            conflicts = [f'{room.name} has no capacity filled in.']
+        elif room.capacity < exam.seats:
+            conflicts = [f'{room.name} has {room.capacity} seats; the exam needs {exam.seats} seats.']
+        elif any((problem.blocked.get((pin_room, exam.day, s)) or (None,))[0] == 'room_blocked'
+                 for s in problem.slots):
+            conflicts = [f'{room.name} is blocked on the Rooms screen.']
+        else:
+            conflicts = ['The room is not free in any interval that day.']
     return {'moved': False, 'slot': slot, 'room_id': room_id, 'conflicts': conflicts}

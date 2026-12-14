@@ -61,3 +61,17 @@ export function useModal(boxRef, onClose, { initialFocusRef, initialFocusSelecto
     }
   }, [boxRef, initialFocusRef, initialFocusSelector, capture])
 }
+
+// Dismisses a modal only when both mousedown and mouseup land on the backdrop.
+export function useBackdropDismiss(onClose) {
+  const pressedOutside = useRef(false)
+  return {
+    onMouseDown: (e) => {
+      pressedOutside.current = e.target === e.currentTarget
+    },
+    onMouseUp: (e) => {
+      if (pressedOutside.current && e.target === e.currentTarget) onClose()
+      pressedOutside.current = false
+    }
+  }
+}

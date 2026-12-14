@@ -40,6 +40,14 @@ def explain_unscheduled(problem, exam, placements, optimal=True):
                            f'every interval of {exam.day.isoformat()}: {"; ".join(where)}.')
         return _reason(exam, 'professor_elsewhere', f'{exam.professor} has an exam at another '
                        f'faculty in every interval of {exam.day.isoformat()}: {"; ".join(where)}.')
+    group_busy_slots = [s for s in problem.slots
+                        if any((u, exam.day, s) in problem.group_busy for u in exam.groups)]
+    if group_busy_slots and len(group_busy_slots) == len(problem.slots):
+        where = sorted({problem.group_busy[(u, exam.day, s)]
+                        for s in group_busy_slots for u in exam.groups
+                        if (u, exam.day, s) in problem.group_busy})
+        return _reason(exam, 'group_elsewhere', f'Students already have a confirmed exam in another '
+                       f'session in every interval of {exam.day.isoformat()}: {"; ".join(where)}.')
     options = free_options(problem, exam)
     if not options:
         sources = {}

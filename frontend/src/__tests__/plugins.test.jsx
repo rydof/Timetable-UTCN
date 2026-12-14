@@ -860,31 +860,11 @@ describe('managing sessions', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('lets a secretary create a session but not name or rename one', async () => {
-    let periods = [{
-      id: 3, name: 'Sesiunea de iarnă 2027', date_from: '2027-01-25', date_to: '2027-01-29', session_id: null,
-      exams: 0, confirmed: 0, faculties: []
-    }]
-    const created = { id: 4, name: null, date_from: '2027-06-14', date_to: '2027-06-18', faculties: [] }
-    const create = vi.fn(() => {
-      periods = [created, ...periods]
-      return respond(200, { period: created, periods })
-    })
-    vi.stubGlobal('fetch', server({ 'GET /periods': () => respond(200, { periods }), 'POST /periods': create },
-      { canName: false }))
+  it('hides Manage sessions from secretaries when only the platform administrator manages sessions', async () => {
+    vi.stubGlobal('fetch', server({}, { canName: false }))
     render(<ExamsApp />)
     await screen.findByText('Which faculty are you planning for?')
-    fireEvent.click(screen.getByRole('button', { name: 'Manage sessions' }))
-    const dialog = screen.getByRole('dialog', { name: 'Exam sessions' })
-    await within(dialog).findByText(/Sesiunea de iarnă 2027/)
-    expect(within(dialog).queryByRole('button', { name: /^Rename/ })).toBeNull()
-    expect(within(dialog).queryByLabelText('Session name')).toBeNull()
-    for (let i = 0; i < 6; i++) fireEvent.click(within(dialog).getByRole('button', { name: 'Next month' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: /^Mon 14 Jun 2027/ }))
-    fireEvent.click(within(dialog).getByRole('button', { name: /^Fri 18 Jun 2027/ }))
-    fireEvent.click(within(dialog).getByRole('button', { name: /Create the session/ }))
-    expect(await within(dialog).findByText(/created\. Every faculty finds it/)).toBeTruthy()
-    expect(JSON.parse(create.mock.calls[0][0].body)).toEqual({ date_from: '2027-06-14', date_to: '2027-06-18' })
+    expect(screen.queryByRole('button', { name: 'Manage sessions' })).toBeNull()
   })
 })
 
@@ -1026,5 +1006,133 @@ describe('shared sub-slot display', () => {
     fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
     await screen.findByText('08:00–09:30')
     expect(screen.getByText('09:30–11:00')).toBeTruthy()
+  })
+})
+
+
+describe('audit regression checks', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    localStorage.setItem('utcn-exam-faculty', 'AC')
+    localStorage.setItem('utcn-exam-session-AC', '5')
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('reloads OverviewView when sessionsVersion changes', async () => {
+    let calls = 0
+    vi.stubGlobal('fetch', server({
+      'GET /sessions/5': () => respond(200, detail),
+      'GET /overview': () => {
+        calls += 1
+        return respond(200, {
+          exams: [],
+          sessions: [],
+          periods: calls === 1 ? [] : [{ id: 1, name: 'Winter 2027', date_from: '2027-01-25', date_to: '2027-01-29', faculties: [] }],
+          faculties: [{ code: 'AC', name: 'Automation' }],
+          slots: []
+        })
+      },
+      'GET /periods': () => respond(200, { periods: [] }),
+      'POST /periods': () => respond(200, {
+        period: { id: 1, name: 'Winter 2027', date_from: '2027-01-25', date_to: '2027-01-29' },
+        periods: [{ id: 1, name: 'Winter 2027', date_from: '2027-01-25', date_to: '2027-01-29', faculties: [] }]
+      })
+    }))
+    render(<ExamsApp />)
+    fireEvent.click(await screen.findByRole('button', { name: 'All exams', exact: true }))
+    fireEvent.change(await screen.findByLabelText('Period'), { target: { value: 'all' } })
+    await screen.findByText(/No exams/)
+    const callsBefore = calls
+
+    fireEvent.click(screen.getByRole('button', { name: 'Manage sessions' }))
+    await screen.findByRole('dialog', { name: 'Exam sessions' })
+    fireEvent.click(screen.getByRole('button', { name: /25/ }))
+    fireEvent.click(screen.getByRole('button', { name: /29/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Create the session/ }))
+    await screen.findByText(/created/)
+    expect(calls).toBe(callsBefore + 1)
+  })
+})
+
+
+describe('demo role switcher', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('switches between Platform admin, Faculty secretary, and Normal user in demo mode', async () => {
+    vi.stubGlobal('fetch', (url, opts = {}) => {
+      const role = opts.headers?.['X-Demo-Role'] || 'admin'
+      if (url.endsWith('/config')) {
+        if (role === 'user') return Promise.resolve(respond(401, { error: 'Sign in' }))
+        const isAdmin = role === 'admin'
+        return Promise.resolve(respond(200, {
+          faculties: [{ code: 'AC', name: 'Automation' }],
+          slots: [],
+          demo: true,
+          can_name_sessions: isAdmin,
+          can_manage_sessions: isAdmin,
+          can_manage_rooms: isAdmin
+        }))
+      }
+      return Promise.resolve(respond(200, {}))
+    })
+
+    render(<ExamsApp />)
+    await screen.findByRole('region', { name: 'Demo view' })
+    expect(screen.getByRole('button', { name: 'Manage sessions' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Faculty secretary' }))
+    await screen.findByText(/Plans exams and reserves rooms/)
+    expect(screen.queryByRole('button', { name: 'Manage sessions' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Normal user' }))
+    await screen.findByText(/Only secretaries with an administrator account/)
+    expect(screen.getByRole('region', { name: 'Demo view' })).toBeTruthy()
+  })
+})
+
+
+describe('outlook faculty lock', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetToken()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    setFaculty('')
+  })
+
+  it('locks secretary to their linked faculty and hides Manage faculties', async () => {
+    vi.stubGlobal('fetch', (url) => {
+      if (url.endsWith('/config')) {
+        return Promise.resolve(respond(200, {
+          faculties: [{ code: 'AC', name: 'Automation' }, { code: 'IE', name: 'Electrical' }],
+          slots: [],
+          demo: false,
+          can_name_sessions: false,
+          can_manage_faculties: false,
+          locked_faculty: 'AC',
+          user_email: 'secretariat.ac@utcluj.ro'
+        }))
+      }
+      return Promise.resolve(respond(200, { periods: [] }))
+    })
+    render(<ExamsApp />)
+    await screen.findByText('(secretariat.ac@utcluj.ro)')
+    expect(screen.queryByLabelText('Your faculty')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Manage faculties' })).toBeNull()
   })
 })

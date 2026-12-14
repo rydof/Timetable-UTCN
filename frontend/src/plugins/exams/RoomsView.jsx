@@ -8,7 +8,8 @@ const ADD_LIMIT = 60 // rows listed at once in "Add rooms"; the search narrows t
 // their capacity. Rooms are added from the university's list (every room in
 // the Timetable), so a secretary only ever sees the rooms of their faculty.
 // Capacity and blocking are shared: every faculty sees the same values.
-export default function RoomsView({ call, faculty }) {
+export default function RoomsView({ call, faculty, config }) {
+  const canManageRooms = Boolean(config?.can_manage_rooms ?? config?.can_name_sessions)
   const [rooms, setRooms] = useState(null)
   const [loadError, setLoadError] = useState('')
   const [building, setBuilding] = useState('')
@@ -17,6 +18,11 @@ export default function RoomsView({ call, faculty }) {
   const [adding, setAdding] = useState(false)
   const [saving, setSaving] = useState({})
   const [message, setMessage] = useState(null)
+
+  useEffect(() => {
+    setMessage(null)
+    setBuilding('')
+  }, [faculty])
 
   useEffect(() => {
     let current = true
@@ -319,32 +325,38 @@ export default function RoomsView({ call, faculty }) {
                         </td>
                         <td>{room.building || '—'}</td>
                         <td>
-                          <input
-                            key={`${room.id}-${room.capacity ?? ''}`}
-                            className="ep-capacity"
-                            type="number"
-                            min="1"
-                            defaultValue={room.capacity ?? ''}
-                            placeholder="—"
-                            aria-label={`Capacity of ${room.name}`}
-                            onBlur={(e) => saveCapacity(room, e.target)}
-                            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-                          />
+                          {canManageRooms ? (
+                            <input
+                              key={`${room.id}-${room.capacity ?? ''}`}
+                              className="ep-capacity"
+                              type="number"
+                              min="1"
+                              defaultValue={room.capacity ?? ''}
+                              placeholder="—"
+                              aria-label={`Capacity of ${room.name}`}
+                              onBlur={(e) => saveCapacity(room, e.target)}
+                              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                            />
+                          ) : (
+                            <span>{room.capacity ?? '—'}</span>
+                          )}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className={'btn ep-block' + (room.blocked ? ' on' : '')}
-                            aria-pressed={room.blocked}
-                            title={
-                              room.blocked
-                                ? 'Make the room available again'
-                                : 'No faculty can use this room until it is unblocked'
-                            }
-                            onClick={() => toggleBlock(room)}
-                          >
-                            {room.blocked ? 'Unblock' : 'Block'}
-                          </button>
+                          {canManageRooms && (
+                            <button
+                              type="button"
+                              className={'btn ep-block' + (room.blocked ? ' on' : '')}
+                              aria-pressed={room.blocked}
+                              title={
+                                room.blocked
+                                  ? 'Make the room available again'
+                                  : 'No faculty can use this room until it is unblocked'
+                              }
+                              onClick={() => toggleBlock(room)}
+                            >
+                              {room.blocked ? 'Unblock' : 'Block'}
+                            </button>
+                          )}
                         </td>
                         <td>
                           <button
@@ -378,7 +390,9 @@ export default function RoomsView({ call, faculty }) {
               </table>
             </div>
             <p className="ep-hint">
-              The capacity and the block apply to every faculty that uses the room.
+              {canManageRooms
+                ? 'The capacity and the block apply to every faculty that uses the room.'
+                : 'Room capacity and blocking are managed by the platform administrator.'}
             </p>
           </>
         )}

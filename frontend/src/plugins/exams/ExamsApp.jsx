@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { api, resetToken, setFaculty } from './examApi'
+import { api, resetToken, setDemoEmail, setDemoRole, setFaculty } from './examApi'
 import RoomsView from './RoomsView'
 import SessionView from './SessionView'
 import ResultView from './ResultView'
@@ -96,7 +96,7 @@ function AddFaculty({ call, setConfig, choose }) {
 }
 
 // Shown until a faculty is chosen: one big button per faculty.
-function FacultyWelcome({ faculties, choose, openOverview, call, setConfig }) {
+function FacultyWelcome({ faculties, choose, openOverview, call, setConfig, canManageFaculties }) {
   return (
     <div className="ep-card ep-welcome">
       <h3>Which faculty are you planning for?</h3>
@@ -115,13 +115,55 @@ function FacultyWelcome({ faculties, choose, openOverview, call, setConfig }) {
           ))}
         </div>
       )}
-      {faculties && <AddFaculty call={call} setConfig={setConfig} choose={choose} />}
+      {faculties && canManageFaculties && <AddFaculty call={call} setConfig={setConfig} choose={choose} />}
       <p className="ep-hint">
         Just looking?{' '}
         <button type="button" className="ep-link" onClick={openOverview}>
           See all exams of every faculty
         </button>
       </p>
+    </div>
+  )
+}
+
+const DEMO_ROLES = [
+  ['admin', 'Platform admin', 'Creates sessions, edits room capacities & blocking, and can plan for any faculty.'],
+  ['secretary', 'Faculty secretary', 'Plans exams and reserves rooms for their faculty; cannot create sessions or edit room capacities.'],
+  ['user', 'Normal user', 'Not signed in as staff: sees the public sign-in prompt on the Exams tab.']
+]
+
+function DemoBar({ role, email, secretaries, onSwitch, onSwitchEmail }) {
+  const current = DEMO_ROLES.find(([id]) => id === role) || DEMO_ROLES[0]
+  return (
+    <div className="ep-demo-bar" role="region" aria-label="Demo view">
+      <span className="ep-demo-label">Demo view</span>
+      <div className="ep-chips" role="group" aria-label="Role">
+        {DEMO_ROLES.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={'ep-chip' + (role === id ? ' on' : '')}
+            aria-pressed={role === id}
+            onClick={() => onSwitch(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {role === 'secretary' && secretaries.length > 0 && (
+        <select
+          aria-label="Demo Outlook account"
+          value={email}
+          onChange={(e) => onSwitchEmail(e.target.value)}
+        >
+          {secretaries.map((s) => (
+            <option key={s.email} value={s.email}>
+              {s.email} ({s.faculty_code})
+            </option>
+          ))}
+        </select>
+      )}
+      <span className="ep-hint">{current[2]}</span>
     </div>
   )
 }
@@ -151,6 +193,10 @@ export default function ExamsApp() {
   const [managingSessions, setManagingSessions] = useState(false)
   // Bumped when sessions change in the dialog: the lists reload.
   const [sessionsVersion, setSessionsVersion] = useState(0)
+  const [demoRole, setDemoRoleState] = useState('admin')
+  const [demoEmail, setDemoEmailState] = useState('secretariat.ac@utcluj.ro')
+  const [isDemo, setIsDemo] = useState(false)
+  const [roleVersion, setRoleVersion] = useState(0)
   const [error, setError] = useState('')
 
   const call = useCallback(async (path, body) => {
@@ -185,13 +231,15 @@ export default function ExamsApp() {
     let current = true
     call('/config').then((res) => {
       if (!current) return
-      if (res.ok) setConfig(res.data)
-      else if (res.status !== 401) setError(res.data?.error || 'Could not load the planner.')
+      if (res.ok) {
+        setConfig(res.data)
+        if (res.data.demo) setIsDemo(true)
+      } else if (res.status !== 401) setError(res.data?.error || 'Could not load the planner.')
     })
     return () => {
       current = false
     }
-  }, [call])
+  }, [call, roleVersion])
 
   useEffect(() => {
     if (faculty) writeLocal(sessionKey(faculty), sessionId ? String(sessionId) : '')
@@ -218,6 +266,12 @@ export default function ExamsApp() {
     if (config && faculty && !config.faculties.some((f) => f.code === faculty)) chooseFaculty('')
   }, [config]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (config?.locked_faculty && faculty !== config.locked_faculty) {
+      chooseFaculty(config.locked_faculty)
+    }
+  }, [config?.locked_faculty]) // eslint-disable-line react-hooks/exhaustive-deps
+
   function setView(id) {
     if (view === 'rooms' && id !== 'rooms') setRoomsVersion((v) => v + 1)
     writeLocal(VIEW_KEY, id)
@@ -232,9 +286,38 @@ export default function ExamsApp() {
     setSessionId(code ? Number(readLocal(sessionKey(code))) || null : null)
   }
 
+  function switchDemoRole(role) {
+    setDemoRole(role)
+    setDemoRoleState(role)
+    setSignIn(false)
+    setError('')
+    setManagingSessions(false)
+    setManaging(false)
+    setRoleVersion((v) => v + 1)
+    setRoomsVersion((v) => v + 1)
+  }
+
+  function switchDemoEmail(email) {
+    setDemoEmail(email)
+    setDemoEmailState(email)
+    setSessionId(null)
+    setDetail(null)
+    setRoleVersion((v) => v + 1)
+    setRoomsVersion((v) => v + 1)
+  }
+
   if (signIn) {
     return (
       <section className="exam-planner">
+        {isDemo && (
+          <DemoBar
+            role={demoRole}
+            email={demoEmail}
+            secretaries={config?.secretaries || []}
+            onSwitch={switchDemoRole}
+            onSwitchEmail={switchDemoEmail}
+          />
+        )}
         <div className="ep-card ep-signin">
           <h2>Exam sessions</h2>
           <p>Only secretaries with an administrator account can plan exam sessions.</p>
@@ -251,6 +334,8 @@ export default function ExamsApp() {
     call, config, setConfig, faculty, sessionId, setSessionId, detail, setDetail, setView,
     sessionsVersion, openSessions: () => setManagingSessions(true)
   }
+  const canManageFaculties = Boolean(config?.can_manage_faculties ?? config?.can_name_sessions)
+  const lockedFaculty = config?.locked_faculty || ''
   const facultyName = config?.faculties.find((f) => f.code === faculty)?.name
   // Without a faculty only the welcome screen and All exams can be shown.
   const tabs = faculty ? VIEWS : WELCOME_VIEWS
@@ -259,6 +344,15 @@ export default function ExamsApp() {
 
   return (
     <section className="exam-planner" aria-labelledby="ep-title">
+      {isDemo && (
+        <DemoBar
+          role={demoRole}
+          email={demoEmail}
+          secretaries={config?.secretaries || []}
+          onSwitch={switchDemoRole}
+          onSwitchEmail={switchDemoEmail}
+        />
+      )}
       <header className="ep-head">
         <div>
           <h2 id="ep-title">Exam sessions</h2>
@@ -268,29 +362,38 @@ export default function ExamsApp() {
           </p>
         </div>
         <div className="ep-head-tools">
-        {config && (
+        {config && (config.can_manage_sessions ?? config.can_name_sessions) && (
           <button type="button" className="btn ghost ep-manage-sessions" onClick={() => setManagingSessions(true)}>
             Manage sessions
           </button>
         )}
         <div className="ep-faculty-box">
-        <label className="ep-faculty">
-          Faculty
-          <select
-            value={faculty}
-            onChange={(e) => chooseFaculty(e.target.value)}
-            aria-label="Your faculty"
-          >
-            <option value="">Choose…</option>
-            {(config?.faculties || []).map((f) => (
-              <option key={f.code} value={f.code}>
-                {f.code}
-              </option>
-            ))}
-          </select>
-          {facultyName && <span>{facultyName}</span>}
-        </label>
-        {config && (
+        {lockedFaculty ? (
+          <div className="ep-faculty">
+            <span>Faculty</span>
+            <strong>{faculty}</strong>
+            {facultyName && <span>{facultyName}</span>}
+            {config?.user_email && <span className="ep-hint">({config.user_email})</span>}
+          </div>
+        ) : (
+          <label className="ep-faculty">
+            Faculty
+            <select
+              value={faculty}
+              onChange={(e) => chooseFaculty(e.target.value)}
+              aria-label="Your faculty"
+            >
+              <option value="">Choose…</option>
+              {(config?.faculties || []).map((f) => (
+                <option key={f.code} value={f.code}>
+                  {f.code}
+                </option>
+              ))}
+            </select>
+            {facultyName && <span>{facultyName}</span>}
+          </label>
+        )}
+        {config && canManageFaculties && (
           <button type="button" className="ep-link ep-manage" onClick={() => setManaging(true)}>
             Manage faculties
           </button>
@@ -338,6 +441,7 @@ export default function ExamsApp() {
         <FacultiesDialog
           call={call}
           faculties={config?.faculties || []}
+          secretaries={config?.secretaries || []}
           faculty={faculty}
           setConfig={setConfig}
           onClose={() => setManaging(false)}
@@ -347,6 +451,7 @@ export default function ExamsApp() {
       {shown === 'overview' ? (
         <OverviewView
           {...shared}
+          lockedFaculty={lockedFaculty}
           onOpenFaculty={(code) => {
             if (code !== faculty) chooseFaculty(code)
             setView('session')
@@ -355,6 +460,7 @@ export default function ExamsApp() {
       ) : shown === 'welcome' ? (
         <FacultyWelcome
           faculties={config?.faculties}
+          canManageFaculties={canManageFaculties}
           choose={(code) => {
             chooseFaculty(code)
             setView('session')
